@@ -4,20 +4,20 @@ A living development log of every session, design decision, architectural pivot,
 
 ---
 
-## 📅 Session 1: Genesis & Windows Core Engine (Nov 15–18, 2024)
+## 📅 Session 1: Genesis & Windows Core Engine (Nov 15–18, 2026)
 **Focus:** Prototyping the desktop pet, window physics, and Windows shell ergonomics.
 
 * **Highlights & Achievements:**
-  * Created the foundational Floppy Bunny desktop pet utilizing Python 3 and PyQt6.
+  * Created the foundational Floppy Bunny desktop pet utilizing Python 3 and Tkinter (with a future Qt/PySide6 cross-platform PAL planned).
   * Implemented procedural vector animation loop: idle breathing rhythm, eye blinking intervals, and loafing relaxation states.
   * Engineered DPI-aware taskbar docking so Mochi docks cleanly in the bottom-right corner of the primary display without clipping behind the Windows taskbar.
   * Added auto-docking physics: Mochi automatically loafs in the corner after inactivity and wakes up when clicked.
-  * Built Windows Search bar integration, single-key `Shift+Tab` IPC toggle, and global customizable 2-key hotkeys.
+  * Built Windows Search bar integration, single-key `Alt+Q` IPC toggle, and global customizable 2-key hotkeys.
   * Added Windows Shell startup shortcut creation and bundled a Windows system tray icon via `pystray`.
 
 ---
 
-## 📅 Session 2: Wardrobe Customization & Live Avatar Previews (Nov 19–20, 2024)
+## 📅 Session 2: Wardrobe Customization & Live Avatar Previews (Nov 19–20, 2026)
 **Focus:** Player expression, settings GUI, and CI/CD distribution.
 
 * **Highlights & Achievements:**
@@ -28,7 +28,7 @@ A living development log of every session, design decision, architectural pivot,
 
 ---
 
-## 📅 Session 3: Wearable Accessories, Habits Tracker & Cross-Platform PAL (Nov 21–22, 2024)
+## 📅 Session 3: Wearable Accessories, Habits Tracker & Cross-Platform PAL (Nov 21–22, 2026)
 **Focus:** Wearables, habit streaks, and architecting multi-platform expansion.
 
 * **Highlights & Achievements:**
@@ -45,7 +45,7 @@ A living development log of every session, design decision, architectural pivot,
 
 ---
 
-## 📅 Session 4: Flutter Companion & Native Android Overlay (Nov 23–24, 2024)
+## 📅 Session 4: Flutter Companion & Native Android Overlay (Nov 23–24, 2026)
 **Focus:** Mobile companion app and Android floating screen overlay.
 
 * **Highlights & Achievements:**
@@ -57,7 +57,7 @@ A living development log of every session, design decision, architectural pivot,
 
 ---
 
-## 📅 Session 5: APK Review, Size Optimization & State Unification (Nov 24–25, 2024)
+## 📅 Session 5: APK Review, Size Optimization & State Unification (Nov 24–25, 2026)
 **Focus:** Addressing external technical review, unifying state, and slashing APK binary footprint.
 
 * **Highlights & Achievements:**
@@ -72,7 +72,7 @@ A living development log of every session, design decision, architectural pivot,
 
 ---
 
-## 📅 Session 6: App Launcher Icon & Dynamic Text Wrapping (Nov 25, 2024)
+## 📅 Session 6: App Launcher Icon & Dynamic Text Wrapping (Nov 25, 2026)
 **Focus:** Visual identity and UI robustness across high font scaling and native canvas bounds.
 
 * **Highlights & Achievements:**
@@ -83,7 +83,7 @@ A living development log of every session, design decision, architectural pivot,
 
 ---
 
-## 📅 Session 7: Multi-Character Sprite Engine & Full-Body vs Face-Only Architecture (Nov 25, 2024 — Current)
+## 📅 Session 7: Multi-Character Sprite Engine & Full-Body vs Face-Only Architecture (Nov 25, 2026)
 **Focus:** Multi-character roster, app/overlay rendering bifurcation, and extensible AI sprite pipeline.
 
 * **Context & Inspiration:**
@@ -308,43 +308,20 @@ A living development log of every session, design decision, architectural pivot,
 
 ---
 
-## Session 15: Security & Hygiene Audit, Config Migration, and Correctness Fixes (Nov 29, 2026)
-**Focus:** Address security, configuration hygiene, and behavior correctness identified during comprehensive architectural review: secure Android keystore signing, untrack large build artifacts from git, migrate canonical configuration to OS user profiles (`%APPDATA%/Mochi/config.json`), fix dynamic break-timer messages, correct focus-stop state terminology, implement OS-wide input idle detection via Win32 `GetLastInputInfo`, and ensure `idle_sleep_seconds` propagates dynamically.
+## Session 16: Realism Micro-Behaviours, Hop-Walk Gait, Mood Tinting & PySide6 Prototype (Nov 29, 2026)
+**Focus:** Elevate Mochi's lifelike motion and expressiveness with ambient micro-states, hop-walk physics, subtle mood tinting, aligned documentation, and a PySide6 per-pixel alpha prototype.
 
-* **Android Keystore Security & Release Signing:**
-  * Audited git history and confirmed `mochi-release.jks` was never committed.
-  * Replaced plaintext passwords (`"mochipet2026"`) in `mobile/flutter_companion/android/app/build.gradle.kts` with dynamic loading from `key.properties` (or environment variables `KEY_ALIAS`, `KEY_PASSWORD`, `STORE_PASSWORD`), gracefully falling back to `debug` signing if absent.
-  * Created `mobile/flutter_companion/android/key.properties.example` template with clear instructions to prevent secret leaks.
-  * Updated `.gitignore` to prevent committing `key.properties`, `*.jks`, `*.keystore`, `*.apk`, `*.exe`, `build/`, and `dist/`.
-* **Repository Hygiene & Config Migration:**
-  * Untracked large prebuilt binary artifacts (`dist/DesktopPet.exe`, `dist/config.json`, `dist/mochi_settings_redesign_preview.png`) from the git index to avoid repository bloat.
-  * Updated `core/config.py` with `get_default_user_config_path()` and `resolve_config_path()` to use `%APPDATA%/Mochi/config.json` on Windows (and `~/.config/mochi/config.json` on POSIX) as canonical storage, seeding automatically from bundled templates if present.
-  * Removed the hardcoded, error-swallowing `dist/config.json` sync in `core/engine.py`'s `apply_preferences()`.
-  * Replaced bare `except: pass` blocks across `core/engine.py` with logged debug statements.
-* **Focus & Break Timer Correctness:**
-  * Fixed `core/stats.py`: `tick_second()` now interpolates the user's configured break duration (`f"Time for a {break_mins}-minute break! ☕"`) instead of hardcoding "5-minute break".
-  * Fixed `core/engine.py`: updated speech bubble in `toggle_focus_mode()` to say `"Focus session stopped! 😊"` instead of `"Focus session paused! 😊"`, matching `stop_focus()`'s true reset behavior.
-* **System-Wide Input Idle Detection:**
-  * Added `DisplayMetrics.get_system_idle_seconds()` in `core/pal/display.py` leveraging Windows Win32 `ctypes.windll.user32.GetLastInputInfo` and `kernel32.GetTickCount`. This detects keyboard typing and mouse movement globally across the OS without requiring elevated privileges or intrusive keylogging hooks.
-  * Integrated system idle tracking into `core/engine.py`'s `update_loop()`, preventing Mochi from falling asleep while the user is actively typing in other applications.
-  * Updated `apply_preferences()` in `core/engine.py` to synchronize `circadian.idle_sleep_seconds` dynamically into `self.stats.idle_sleep_seconds`.
-* **Testing & Verification:**
-  * Created `tests/test_stats.py` testing dynamic break messaging, focus timer resets, and stat decay.
-  * Updated `tests/test_engine.py` testing `apply_preferences` circadian propagation and focus stop speech bubbles.
-  * Updated `tests/test_pal.py` testing `DisplayMetrics.get_system_idle_seconds()`.
-  * Updated `tests/test_config.py` testing canonical user config path resolution.
-  * All 37 unit tests passed cleanly (`37/37 passed`).
-* **Files edited:**
-  * `mobile/flutter_companion/android/app/build.gradle.kts`
-  * `mobile/flutter_companion/android/key.properties.example`
-  * `.gitignore`
-  * `core/config.py`
-  * `core/engine.py`
-  * `core/pal/display.py`
-  * `core/stats.py`
-  * `tests/test_config.py`
-  * `tests/test_engine.py`
-  * `tests/test_pal.py`
-  * `tests/test_stats.py`
-  * `diary.md`
+* **Ambient State Expansion (`core/fsm.py`):**
+  * Added `YAWN`, `STRETCH`, `EAR_SCRATCH`, and `SNIFF_NIBBLE` micro-states to `State`.
+  * Enforced `YAWN` transition before entering `SLEEPING`, `STRETCH` transition upon waking from `SLEEPING`, and rare cooldown-gated `EAR_SCRATCH` / `SNIFF_NIBBLE` actions during `IDLE`.
+* **Hop-Walk Gait (`core/physics.py`, `core/fsm.py`):**
+  * Replaced flat horizontal sliding with `PhysicsEngine.step_hop_walk()` using a sinusoidal hop arc (`hop_offset_y`) and landing squash impact (`squash_x`).
+* **Fur Color + Mood Tinting (`ui/canvas_renderer.py`):**
+  * Preserved user-selected `base_color` and applied emotional adjustments as a subtle mathematical RGB blend (`<= 15%`) via `blend_hex_color()` and `MOOD_TINTS`.
+  * Added dedicated procedural expressions and ear/paw animations for `YAWN`, `STRETCH`, `EAR_SCRATCH`, and `SNIFF_NIBBLE`.
+* **Docs Alignment (`README.md`, `diary.md`):**
+  * Synchronized `README.md` release badges and version codes to `v1.0.2+2003`.
+  * Corrected Session 1 hotkey reference from `Shift+Tab` to `Alt+Q`, harmonized Sessions 1–7 dates to `2026`, and deduplicated Session 15.
+* **PySide6 Anti-Aliased Prototype (`ui/qt_renderer.py`):**
+  * Built a standalone `PySide6` prototype window (`Qt.FramelessWindowHint` + `Qt.WA_TranslucentBackground`) rendering Mochi with `QPainter.Antialiasing` for true per-pixel alpha edge comparison against Tkinter's `-transparentcolor` chromakey.
 

@@ -15,6 +15,37 @@ BELLY_COLOR = "#FFF9F2"
 NOSE_COLOR = "#FF7597"
 
 
+def blend_hex_color(base_hex: str, tint_hex: str, alpha: float) -> str:
+    """Blends base_hex toward tint_hex by alpha (clamped to [0.0, 1.0])."""
+    alpha = max(0.0, min(1.0, alpha))
+    try:
+        b = base_hex.lstrip("#")
+        t = tint_hex.lstrip("#")
+        if len(b) != 6 or len(t) != 6:
+            return base_hex
+        br, bg, bb = int(b[0:2], 16), int(b[2:4], 16), int(b[4:6], 16)
+        tr, tg, tb = int(t[0:2], 16), int(t[2:4], 16), int(t[4:6], 16)
+        r = int(br * (1.0 - alpha) + tr * alpha)
+        g = int(bg * (1.0 - alpha) + tg * alpha)
+        bl = int(bb * (1.0 - alpha) + tb * alpha)
+        return f"#{r:02x}{g:02x}{bl:02x}"
+    except ValueError:
+        return base_hex
+
+
+MOOD_TINTS: Dict[State, Tuple[str, float]] = {
+    State.SLEEPING: ("#6C8EAD", 0.14),
+    State.YAWN: ("#6C8EAD", 0.12),
+    State.TIRED: ("#8E9AAF", 0.12),
+    State.FOCUS: ("#74C69D", 0.12),
+    State.EXCITED: ("#FF758F", 0.14),
+    State.DANCING: ("#FF758F", 0.15),
+    State.STRETCH: ("#FF9AA2", 0.10),
+    State.EAR_SCRATCH: ("#FFD166", 0.08),
+    State.SNIFF_NIBBLE: ("#FFD166", 0.08),
+}
+
+
 class CanvasRenderer:
     """Procedural vector graphics renderer for Floppy Bunny Desktop Pet on Tkinter Canvas.
     Supports proportional scaling and non-clipping safe margins across arbitrary window sizes."""
@@ -41,26 +72,24 @@ class CanvasRenderer:
         self.head_tilt_x: float = 0.0
 
     def get_color(self, state: State, stats: PetStats, auto_color: bool = True, base_color: str = "#FFB6C1") -> str:
-        """Calculates dynamic body color responding to emotion and circadian rhythm."""
+        """Calculates body color: keeps base_color stable and applies <=15% mood tinting."""
         if not auto_color:
+            tint = MOOD_TINTS.get(state)
+            if tint:
+                tint_hex, alpha = tint
+                return blend_hex_color(base_color, tint_hex, min(0.15, alpha))
             return base_color
 
-        if state == State.SLEEPING:
-            return "#B4C5CF"  # Muted dreamy periwinkle/slate
-        elif state == State.FOCUS:
-            return "#C7E9C0"  # Calming mint sage for study
-        elif state == State.EXCITED:
-            return "#FFB7B2"  # Energetic blossom pink
-        elif state == State.TIRED:
-            return "#C2D4E5"  # Soft sleepy lavender-blue
-        elif state == State.DANCING:
-            return "#FF9AA2"  # Vibrant happy rose
-
-        # Smooth rainbow pastel cycle during normal wakefulness
+        # Smooth rainbow pastel cycle during auto_color wakefulness, then subtle mood tint
         r = int(220 + 30 * math.sin(self.color_hue))
         g = int(210 + 35 * math.sin(self.color_hue + 2.094))
         b = int(230 + 25 * math.cos(self.color_hue))
-        return f"#{r:02x}{g:02x}{b:02x}"
+        cycle_hex = f"#{r:02x}{g:02x}{b:02x}"
+        tint = MOOD_TINTS.get(state)
+        if tint:
+            tint_hex, alpha = tint
+            return blend_hex_color(cycle_hex, tint_hex, min(0.15, alpha))
+        return cycle_hex
 
     def spawn_particle(self, text: str, color: str, size: int = 12, lifetime: int = 24) -> None:
         s = min(self.width / 140.0, self.height / 140.0)
@@ -134,11 +163,15 @@ class CanvasRenderer:
         breath_amp = 1.8 if is_sleeping else 1.2
         breath_offset = math.sin(self.anim_tick * breath_speed) * breath_amp
 
+        # Micro-state body deformations (stretch & sniff bob)
+        micro_stretch = -4.5 if state == State.STRETCH else 0.0
+        micro_offset_y = -2.0 if state == State.STRETCH else (math.sin(self.anim_tick * 0.9) * 1.2 if state == State.SNIFF_NIBBLE else 0.0)
+
         # Body center and radii with squash & stretch, breathing, and corner loaf compression
         cx = self.width / 2.0
-        cy = self.height / 2.0 + (offset_y + 11.0 - (breath_offset * 0.5) + (self.loaf_factor * 2.5)) * s
-        rx = max(22.0 * s, (39.0 + stretch_x - (breath_offset * 0.4) + (self.loaf_factor * 3.5)) * s)
-        ry = max(20.0 * s, (37.0 - stretch_x * 0.5 + breath_offset - (self.loaf_factor * 2.5)) * s)
+        cy = self.height / 2.0 + (offset_y + micro_offset_y + 11.0 - (breath_offset * 0.5) + (self.loaf_factor * 2.5)) * s
+        rx = max(22.0 * s, (39.0 + stretch_x + micro_stretch - (breath_offset * 0.4) + (self.loaf_factor * 3.5)) * s)
+        ry = max(20.0 * s, (37.0 - (stretch_x + micro_stretch) * 0.5 + breath_offset - (self.loaf_factor * 2.5)) * s)
 
         body_color = self.get_color(state, stats, auto_color, base_color)
 
@@ -170,10 +203,13 @@ class CanvasRenderer:
         # -------------------------------------------------------------------------
         # 2. Long Floppy Bunny Ears with Kinematic Flop Physics & Micro-Flutter
         # -------------------------------------------------------------------------
-        if is_sleeping or is_tired:
+        if is_sleeping or is_tired or state == State.YAWN:
             target_flop_l = -55.0  # Drooped down along cheeks
             target_flop_r = 55.0
-        elif state in [State.EXCITED, State.DANCING]:
+        elif state == State.EAR_SCRATCH:
+            target_flop_l = -42.0 + math.sin(self.anim_tick * 0.9) * 8.0  # Left ear tilted & scratched
+            target_flop_r = 12.0
+        elif state in [State.EXCITED, State.DANCING, State.STRETCH]:
             target_flop_l = -5.0 + math.sin(self.anim_tick * 0.5) * 6.0  # Perked straight up & twitchy
             target_flop_r = 5.0 - math.sin(self.anim_tick * 0.5) * 6.0
         elif state == State.FALLING or velocity_speed > 6.0:
@@ -300,7 +336,9 @@ class CanvasRenderer:
         # -------------------------------------------------------------------------
         # 8. Delicate Bunny Whiskers
         # -------------------------------------------------------------------------
-        whisker_wiggle = math.sin(self.anim_tick * 0.3) * (1.5 * s) if not is_sleeping else 0.0
+        whisker_speed = 1.0 if state == State.SNIFF_NIBBLE else 0.3
+        whisker_amp = 2.8 if state == State.SNIFF_NIBBLE else 1.5
+        whisker_wiggle = math.sin(self.anim_tick * whisker_speed) * (whisker_amp * s) if not is_sleeping else 0.0
         w_width = max(1, int(1.4 * s))
         # Left Whiskers
         self.canvas.create_line(face_cx - 18.0 * s, cy + 3.0 * s, face_cx - 34.0 * s, cy + 1.0 * s + whisker_wiggle, fill=OUTLINE_COLOR, width=w_width)
@@ -333,12 +371,17 @@ class CanvasRenderer:
             self.canvas.create_line(eye_lx - 7.5 * s, eye_y + 1.0 * s, eye_lx + 7.5 * s, eye_y + 1.0 * s, fill=OUTLINE_COLOR, width=max(1, int(2.2 * s)), capstyle=tk.ROUND)
             self.canvas.create_line(eye_rx - 7.5 * s, eye_y + 1.0 * s, eye_rx + 7.5 * s, eye_y + 1.0 * s, fill=OUTLINE_COLOR, width=max(1, int(2.2 * s)), capstyle=tk.ROUND)
 
-        elif state == State.DANCING:
-            # Happy winking eyes (> <)
+        elif state == State.DANCING or state == State.STRETCH:
+            # Happy winking/stretched eyes (> <)
             self.canvas.create_line(eye_lx - 7.5 * s, eye_y - 4.5 * s, eye_lx, eye_y, fill=OUTLINE_COLOR, width=max(1, int(2.5 * s)), capstyle=tk.ROUND)
             self.canvas.create_line(eye_lx - 7.5 * s, eye_y + 4.5 * s, eye_lx, eye_y, fill=OUTLINE_COLOR, width=max(1, int(2.5 * s)), capstyle=tk.ROUND)
             self.canvas.create_line(eye_rx, eye_y, eye_rx + 7.5 * s, eye_y - 4.5 * s, fill=OUTLINE_COLOR, width=max(1, int(2.5 * s)), capstyle=tk.ROUND)
             self.canvas.create_line(eye_rx, eye_y, eye_rx + 7.5 * s, eye_y + 4.5 * s, fill=OUTLINE_COLOR, width=max(1, int(2.5 * s)), capstyle=tk.ROUND)
+
+        elif state == State.YAWN:
+            # Sleepy half-closed squint lines
+            self.canvas.create_line(eye_lx - 7.5 * s, eye_y, eye_lx + 7.5 * s, eye_y + 1.5 * s, fill=OUTLINE_COLOR, width=max(1, int(2.2 * s)), capstyle=tk.ROUND)
+            self.canvas.create_line(eye_rx - 7.5 * s, eye_y + 1.5 * s, eye_rx + 7.5 * s, eye_y, fill=OUTLINE_COLOR, width=max(1, int(2.2 * s)), capstyle=tk.ROUND)
 
         elif state == State.FOCUS:
             # Round wireframe reading glasses + focused gaze
@@ -373,7 +416,8 @@ class CanvasRenderer:
         # -------------------------------------------------------------------------
         # 10. Bunny Nose & Split Lip (:3 / w Smile)
         # -------------------------------------------------------------------------
-        nose_y = cy + 2.0 * s
+        nose_twitch = math.sin(self.anim_tick * 1.1) * (1.8 * s) if state == State.SNIFF_NIBBLE else 0.0
+        nose_y = cy + 2.0 * s + nose_twitch
         # Tiny pink nose
         self.canvas.create_polygon(
             [face_cx - 3.2 * s, nose_y, face_cx + 3.2 * s, nose_y, face_cx, nose_y + 3.2 * s],
@@ -382,7 +426,10 @@ class CanvasRenderer:
             tags="nose"
         )
 
-        if state == State.EXCITED or state == State.DANCING:
+        if state == State.YAWN:
+            # Big sleepy yawning mouth
+            self.canvas.create_oval(face_cx - 5.5 * s, nose_y + 4.5 * s, face_cx + 5.5 * s, nose_y + 15.0 * s, fill="#FF85A1", outline=OUTLINE_COLOR, width=max(1, int(1.6 * s)))
+        elif state == State.EXCITED or state == State.DANCING:
             # Open happy smiling mouth
             self.canvas.create_oval(face_cx - 4.5 * s, nose_y + 4.5 * s, face_cx + 4.5 * s, nose_y + 12.0 * s, fill="#FF6B6B", outline=OUTLINE_COLOR, width=max(1, int(1.4 * s)))
         else:
@@ -390,6 +437,16 @@ class CanvasRenderer:
             self.canvas.create_line(face_cx, nose_y + 3.2 * s, face_cx, nose_y + 6.0 * s, fill=OUTLINE_COLOR, width=max(1, int(1.4 * s)))
             self.canvas.create_arc(face_cx - 7.5 * s, nose_y + 2.0 * s, face_cx, nose_y + 8.8 * s, start=200, extent=140, style=tk.ARC, width=max(1, int(1.4 * s)), outline=OUTLINE_COLOR)
             self.canvas.create_arc(face_cx, nose_y + 2.0 * s, face_cx + 7.5 * s, nose_y + 8.8 * s, start=200, extent=140, style=tk.ARC, width=max(1, int(1.4 * s)), outline=OUTLINE_COLOR)
+
+        # Raised scratching paw during EAR_SCRATCH
+        if state == State.EAR_SCRATCH:
+            scratch_y = cy - ry * 0.45 + math.sin(self.anim_tick * 0.9) * (3.5 * s)
+            scratch_x = cx - rx * 0.85
+            self.canvas.create_oval(
+                scratch_x - 6.0 * s, scratch_y - 5.0 * s,
+                scratch_x + 6.0 * s, scratch_y + 5.0 * s,
+                fill=body_color, outline=OUTLINE_COLOR, width=max(1, int(1.6 * s)), tags="foot"
+            )
 
         # -------------------------------------------------------------------------
         # 10.5. Outfits & Accessories (Ribbon, Crown, Sakura, Glasses, Top Hat, Scarf)

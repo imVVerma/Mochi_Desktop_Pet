@@ -111,6 +111,8 @@ class PhysicsEngine:
         # Squash and stretch kinematics
         self.squash_x: float = 0.0
         self.squash_decay: float = 0.72
+        self.hop_phase: float = 0.0
+        self.hop_offset_y: float = 0.0
 
         # Drag tracking buffer for throw physics
         self.drag_history: List[Tuple[float, float]] = []
@@ -139,6 +141,27 @@ class PhysicsEngine:
             return False
         return abs(self.x - self.home_x) <= threshold and self.is_grounded
 
+    def step_hop_walk(self, direction: int, speed: float) -> None:
+        """Advances horizontal movement with a sinusoidal hop curve and landing squash."""
+        if self.is_held:
+            return
+        self.x += direction * speed
+        self.hop_phase = (self.hop_phase + 0.38) % (2 * math.pi)
+        hop_arc = math.sin(self.hop_phase)
+        if hop_arc > 0:
+            # Airborne portion of the hop: lift upward and stretch slightly
+            self.hop_offset_y = -hop_arc * 9.0
+            self.squash_x = -hop_arc * 2.6
+        else:
+            # Landing impact: ground level with brief squash compression
+            self.hop_offset_y = 0.0
+            self.squash_x = abs(hop_arc) * 3.8
+        self.clamp_position()
+
+    def reset_hop(self) -> None:
+        """Resets hop arc offset when stationary."""
+        self.hop_offset_y = 0.0
+
     def step_towards_home(self, speed: float = 2.5) -> int:
         """Steps horizontally towards home corner with arched hopping animation. Returns direction (1=right, -1=left, 0=arrived)."""
         if self.home_corner == "none" or self.is_held:
@@ -147,17 +170,10 @@ class PhysicsEngine:
         if abs(diff) <= speed:
             self.x = self.home_x
             self.squash_x = 0.0
+            self.hop_offset_y = 0.0
             return 0
         direction = 1 if diff > 0 else -1
-        self.x += direction * speed
-        # Add arched hop squash/stretch rhythm during homing
-        self.hop_phase = (getattr(self, "hop_phase", 0.0) + 0.42) % (2 * math.pi)
-        hop_arc = math.sin(self.hop_phase)
-        if hop_arc > 0:
-            self.squash_x = -hop_arc * 2.8  # stretch vertically while leaping
-        else:
-            self.squash_x = -hop_arc * 2.0  # squash slightly on landing
-        self.clamp_position()
+        self.step_hop_walk(direction, speed)
         return direction
 
     def set_bounds(self, bounds: Bounds, taskbar_height: Optional[int] = None) -> None:
@@ -307,8 +323,8 @@ class PhysicsEngine:
             air_stretch = max(-12.0, min(14.0, -self.vy * 0.7))
             return (-air_stretch * 0.4, air_stretch)
 
-        # Grounded squash decay
-        if self.squash_x > 0:
-            return (self.squash_x * 0.3, self.squash_x)
+        # Grounded squash decay and hop arc offset
+        if self.squash_x > 0 or self.hop_offset_y != 0.0:
+            return (self.hop_offset_y + self.squash_x * 0.3, self.squash_x)
 
         return (0.0, 0.0)

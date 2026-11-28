@@ -42,8 +42,8 @@ def test_energy_depletion_and_sleep_recovery():
     assert fsm.state in [State.TIRED, State.SLEEPING]
     assert fsm.stats.energy <= 15.0
 
-    # Continue ticking; pet should transition to SLEEPING
-    for _ in range(50):
+    # Continue ticking; pet should transition TIRED -> YAWN -> SLEEPING
+    for _ in range(70):
         fsm.tick()
         if fsm.state == State.SLEEPING:
             break
@@ -90,7 +90,7 @@ def test_focus_mode_invariant():
 
 
 def test_circadian_bedtime_transition():
-    """Invariant: When circadian bedtime or long user inactivity is detected, pet goes to SLEEPING."""
+    """Invariant: When circadian bedtime or long user inactivity is detected, pet yawns then goes to SLEEPING."""
     fsm = create_test_fsm(daytime_only=False)
     fsm.stats.bedtime_hour = 22
     fsm.stats.wake_hour = 8
@@ -98,7 +98,53 @@ def test_circadian_bedtime_transition():
     # Mock user idle
     fsm.stats.last_user_activity = 0.0  # far in the past
     fsm.tick()
+    assert fsm.state == State.YAWN
+
+    for _ in range(30):
+        fsm.tick()
+        if fsm.state == State.SLEEPING:
+            break
     assert fsm.state == State.SLEEPING
+
+
+def test_wake_stretch_and_ambient_cooldowns():
+    """Verify SLEEPING -> STRETCH -> IDLE on wake, and EAR_SCRATCH/SNIFF_NIBBLE cooldowns."""
+    fsm = create_test_fsm(energy=90.0, daytime_only=True)
+    fsm.transition_to(State.SLEEPING)
+    fsm.tick()
+    assert fsm.state == State.STRETCH
+
+    for _ in range(35):
+        fsm.tick()
+        if fsm.state == State.IDLE:
+            break
+    assert fsm.state == State.IDLE
+
+    # Trigger EAR_SCRATCH and verify cooldown prevents immediate re-trigger
+    assert fsm._is_ambient_ready(State.EAR_SCRATCH) is True
+    fsm.transition_to(State.EAR_SCRATCH)
+    assert fsm._is_ambient_ready(State.EAR_SCRATCH) is False
+
+
+def test_hop_walk_gait_deformation():
+    """Verify WANDERING uses hop-walk gait with vertical arc and landing squash."""
+    fsm = create_test_fsm()
+    fsm.transition_to(State.WANDERING)
+    start_x = fsm.physics.x
+    saw_hop_lift = False
+    saw_landing_squash = False
+
+    for _ in range(20):
+        fsm.tick()
+        offset_y, stretch_x = fsm.physics.get_visual_deformations()
+        if offset_y < 0:
+            saw_hop_lift = True
+        if stretch_x > 0:
+            saw_landing_squash = True
+
+    assert fsm.physics.x != start_x
+    assert saw_hop_lift is True
+    assert saw_landing_squash is True
 
 
 def test_inactivity_docks_at_home_corner():
