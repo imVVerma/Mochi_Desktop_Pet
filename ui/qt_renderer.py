@@ -19,6 +19,7 @@ from core.config import ConfigManager
 from core.fsm import PetFSM, State
 from core.pal.display import DisplayMetrics
 from core.physics import (
+    Bounds,
     PhysicsEngine,
     get_primary_taskbar_height,
     get_virtual_screen_bounds,
@@ -80,6 +81,26 @@ def get_qt_mood_color(
 
 if PYSIDE6_AVAILABLE:
 
+    def _get_qt_bounds_and_taskbar():
+        """Returns (Bounds, taskbar_height) in Qt logical (device-independent) pixels."""
+        screens = QApplication.screens()
+        primary = QApplication.primaryScreen()
+        if not screens or not primary:
+            b = get_virtual_screen_bounds()
+            return b, get_primary_taskbar_height(b.max_y)
+
+        min_x = min(s.geometry().left() for s in screens)
+        min_y = min(s.geometry().top() for s in screens)
+        max_x = max(s.geometry().right() + 1 for s in screens)
+        max_y = max(s.geometry().bottom() + 1 for s in screens)
+
+        p_geom = primary.geometry()
+        p_avail = primary.availableGeometry()
+        p_right = p_geom.right() + 1
+        p_bottom = p_geom.bottom() + 1
+        taskbar_h = max(0, p_bottom - (p_avail.bottom() + 1)) or 45
+        return Bounds(min_x, min_y, max_x, max_y, p_right, p_bottom), taskbar_h
+
     class QtMochiWindow(QWidget):
         """Full-featured PySide6 prototype window for testing Mochi with per-pixel alpha."""
 
@@ -91,8 +112,7 @@ if PYSIDE6_AVAILABLE:
             self.pet_width = max(70, int(140 * scale))
             self.pet_height = max(70, int(140 * scale))
 
-            bounds = get_virtual_screen_bounds()
-            taskbar_h = get_primary_taskbar_height(bounds.max_y)
+            bounds, taskbar_h = _get_qt_bounds_and_taskbar()
             self.physics = PhysicsEngine(
                 width=self.pet_width,
                 height=self.pet_height,
