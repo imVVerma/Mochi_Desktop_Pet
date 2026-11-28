@@ -11,6 +11,7 @@ Run standalone:
 """
 import math
 import random
+import signal
 import sys
 from typing import Dict, List, Optional
 
@@ -757,6 +758,7 @@ def main() -> int:
         )
         return 1
 
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     app = QApplication(sys.argv)
     window = QtMochiWindow()
     window.show()
