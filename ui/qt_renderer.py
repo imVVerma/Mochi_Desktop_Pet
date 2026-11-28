@@ -1,19 +1,29 @@
 """
-PySide6 Anti-Aliased Per-Pixel Alpha Prototype for Mochi Desktop Pet.
+PySide6 Anti-Aliased Per-Pixel Alpha Full-Feature Prototype for Mochi Desktop Pet.
 
-Demonstrates true per-pixel alpha compositing using Qt.FramelessWindowHint and
-Qt.WA_TranslucentBackground with QPainter.Antialiasing, eliminating the jagged
-chromakey halo inherent to Tkinter's -transparentcolor attribute.
+Wires ConfigManager, PhysicsEngine, PetStats, PetFSM, DisplayMetrics, and SpeechBubble
+into a translucent, frameless, anti-aliased Qt window so all features (cursor tracking,
+hop-walk gait, corner loafing, micro-behaviours, accessories, Focus mode, mood tinting,
+particles, speech bubbles, and context menu) can be tested in Qt before replacing Tkinter.
 
-Run standalone comparison:
+Run standalone:
     python -m ui.qt_renderer
 """
 import math
 import random
 import sys
-from typing import Optional
+from typing import Dict, List, Optional
 
-from core.fsm import State
+from core.config import ConfigManager
+from core.fsm import PetFSM, State
+from core.pal.display import DisplayMetrics
+from core.physics import (
+    PhysicsEngine,
+    get_primary_taskbar_height,
+    get_virtual_screen_bounds,
+)
+from core.stats import PetStats
+from ui.bubble import SpeechBubble
 from ui.canvas_renderer import (
     BELLY_COLOR,
     BLUSH_COLOR,
@@ -27,51 +37,185 @@ from ui.canvas_renderer import (
 
 try:
     from PySide6.QtCore import QPointF, QRectF, QTimer, Qt
-    from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
-    from PySide6.QtWidgets import QApplication, QWidget
+    from PySide6.QtGui import (
+        QAction,
+        QBrush,
+        QColor,
+        QCursor,
+        QFont,
+        QPainter,
+        QPainterPath,
+        QPen,
+        QPolygonF,
+    )
+    from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
     PYSIDE6_AVAILABLE = True
 except ImportError:
     PYSIDE6_AVAILABLE = False
 
 
-def get_qt_mood_color(base_color: str, state: State) -> str:
-    """Computes mood-tinted fur color (<= 15% blend) for the Qt prototype."""
+def get_qt_mood_color(
+    base_color: str,
+    state: State,
+    auto_color: bool = False,
+    color_hue: float = 0.5,
+) -> str:
+    """Computes body color: keeps base_color dominant with <=15% mood tinting."""
+    if auto_color:
+        r = int(220 + 30 * math.sin(color_hue))
+        g = int(210 + 35 * math.sin(color_hue + 2.094))
+        b = int(230 + 25 * math.cos(color_hue))
+        base = f"#{r:02x}{g:02x}{b:02x}"
+    else:
+        base = base_color
+
     tint = MOOD_TINTS.get(state)
     if not tint:
-        return base_color
+        return base
     tint_hex, alpha = tint
-    return blend_hex_color(base_color, tint_hex, min(0.15, alpha))
+    return blend_hex_color(base, tint_hex, min(0.15, alpha))
 
 
 if PYSIDE6_AVAILABLE:
 
     class QtMochiWindow(QWidget):
-        """Translucent, frameless, anti-aliased PySide6 prototype window for Mochi."""
+        """Full-featured PySide6 prototype window for testing Mochi with per-pixel alpha."""
 
-        def __init__(self, width: int = 160, height: int = 160, base_color: str = "#FFB6C1"):
+        def __init__(self, config_path: str = "config.json"):
             super().__init__()
-            self.pet_width = width
-            self.pet_height = height
-            self.base_color = base_color
-            self.state = State.IDLE
-            self.anim_tick = 0
-            self.is_blinking = False
-            self.blink_timer = 0
-            self._drag_offset: Optional[QPointF] = None
+            self.config_manager = ConfigManager(config_path)
+
+            scale = float(self.config_manager.get("scale", 1.0))
+            self.pet_width = max(70, int(140 * scale))
+            self.pet_height = max(70, int(140 * scale))
+
+            bounds = get_virtual_screen_bounds()
+            taskbar_h = get_primary_taskbar_height(bounds.max_y)
+            self.physics = PhysicsEngine(
+                width=self.pet_width,
+                height=self.pet_height,
+                bounds=bounds,
+                taskbar_height=taskbar_h,
+                home_corner=self.config_manager.get("home_corner", "bottom_right"),
+            )
+
+            circ_cfg = self.config_manager.get("circadian", {})
+            self.stats = PetStats(
+                bedtime_hour=circ_cfg.get("bedtime_hour", 23),
+                wake_hour=circ_cfg.get("wake_hour", 7),
+                idle_sleep_seconds=circ_cfg.get("idle_sleep_seconds", 180),
+                idle_dock_seconds=circ_cfg.get("idle_dock_seconds", 15),
+            )
+
+            wellness_cfg = self.config_manager.get("wellness_reminders", {})
+            self.stats.reminders_enabled = wellness_cfg.get("enabled", True)
+            self.stats.reminder_interval_seconds = wellness_cfg.get("interval_minutes", 20) * 60
+            if "messages" in wellness_cfg:
+                self.stats.reminder_messages = wellness_cfg["messages"]
+
+            self.fsm = PetFSM(self.stats, self.physics)
+            self.fsm.walk_speed = float(self.config_manager.get("walk_speed", 3.0))
+
+            # Visual animation state
+            self.color_hue: float = 0.5
+            self.anim_tick: int = 0
+            self.blink_timer: int = 0
+            self.is_blinking: bool = False
+            self.ear_flop_l: float = -14.0
+            self.ear_flop_r: float = 14.0
+            self.loaf_factor: float = 0.0
+            self.head_tilt_x: float = 0.0
+            self.mouse_rel_x: float = 0.0
+            self.mouse_rel_y: float = 0.0
+            self.last_pointer_pos = (0, 0)
+            self.particles: List[Dict] = []
+            self.speech_bubble = SpeechBubble()
+            self._grab_offset_x: float = self.pet_width / 2.0
+            self._grab_offset_y: float = self.pet_height / 2.0
 
             self.setWindowFlags(
                 Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
             )
             self.setAttribute(Qt.WA_TranslucentBackground, True)
             self.resize(self.pet_width, self.pet_height)
+            self.move(int(self.physics.x), int(self.physics.y))
 
-            self._timer = QTimer(self)
-            self._timer.timeout.connect(self._on_tick)
-            self._timer.start(50)  # 20 FPS
+            # ~20 FPS animation/physics timer (throttled when sleeping)
+            self._anim_timer = QTimer(self)
+            self._anim_timer.timeout.connect(self._on_tick)
+            self._anim_timer.start(50)
+
+            # 1-second wall-clock timer for Pomodoro, reminders, decay & hot-reload
+            self._wall_timer = QTimer(self)
+            self._wall_timer.timeout.connect(self._on_wall_clock)
+            self._wall_timer.start(1000)
+
+            self.speech_bubble.show("Qt Preview Ready! ✨", duration_seconds=3.0)
+
+        def spawn_particle(self, text: str, color: str, size: int = 12, lifetime: int = 24) -> None:
+            s = min(self.pet_width / 140.0, self.pet_height / 140.0)
+            self.particles.append({
+                "x": self.pet_width / 2.0 + random.uniform(-20.0 * s, 20.0 * s),
+                "y": max(8.0, self.pet_height * 0.35),
+                "vx": random.uniform(-0.5 * s, 0.5 * s),
+                "vy": random.uniform(-1.5 * s, -0.8 * s),
+                "text": text,
+                "color": color,
+                "size": max(7, int(size * s)),
+                "life": lifetime,
+            })
 
         def _on_tick(self) -> None:
+            is_sleeping = (self.fsm.state == State.SLEEPING)
+            target_interval = 250 if is_sleeping else 50
+            if self._anim_timer.interval() != target_interval:
+                self._anim_timer.setInterval(target_interval)
+
+            # Global cursor tracking
+            cursor = QCursor.pos()
+            mx, my = cursor.x(), cursor.y()
+
+            sys_idle = DisplayMetrics.get_system_idle_seconds()
+            if sys_idle is not None:
+                if sys_idle < 1.0:
+                    self.stats.record_activity()
+            elif (mx, my) != self.last_pointer_pos:
+                self.stats.record_activity()
+            self.last_pointer_pos = (mx, my)
+
+            center_x = self.physics.x + self.pet_width / 2.0
+            center_y = self.physics.y + self.pet_height / 2.0
+            self.mouse_rel_x = mx - center_x
+            self.mouse_rel_y = my - center_y
+            dist = math.hypot(self.mouse_rel_x, self.mouse_rel_y)
+
+            hover_radius = 55.0 * (self.pet_width / 140.0)
+            if dist < hover_radius:
+                self.stats.record_interaction()
+
+            self.fsm.on_mouse_proximity(dist)
+            self.physics.tick()
+            self.fsm.tick()
+
+            self.move(int(self.physics.x), int(self.physics.y))
+
+            if is_sleeping and self.fsm.state_ticks % 60 == 0:
+                self.spawn_particle("z", "#7E57C2", size=10)
+            if self.fsm.state == State.DANCING and self.fsm.state_ticks % 25 == 0:
+                self.spawn_particle("♥", "#FF4081", size=12)
+
             self.anim_tick += 1
+            self.color_hue += 0.015
+            for p in self.particles[:]:
+                p["x"] += p["vx"]
+                p["y"] += p["vy"]
+                p["life"] -= 1
+                if p["life"] <= 0:
+                    self.particles.remove(p)
+            self.speech_bubble.tick()
+
+            # Blinking
             self.blink_timer += 1
             if self.blink_timer > 85 and not self.is_blinking:
                 if random.random() < 0.09:
@@ -80,43 +224,201 @@ if PYSIDE6_AVAILABLE:
             elif self.is_blinking and self.blink_timer > 3:
                 self.is_blinking = False
                 self.blink_timer = 0
+
             self.update()
+
+        def _on_wall_clock(self) -> None:
+            self.config_manager.check_hot_reload()
+            msg = self.stats.tick_second()
+            if msg:
+                self.speech_bubble.show(msg, duration_seconds=6.0)
+            self.stats.natural_decay()
 
         def mousePressEvent(self, event) -> None:
             if event.button() == Qt.LeftButton:
-                self._drag_offset = event.globalPosition() - QPointF(self.pos())
+                gpos = event.globalPosition()
+                self._grab_offset_x = gpos.x() - self.physics.x
+                self._grab_offset_y = gpos.y() - self.physics.y
+                self.stats.record_interaction()
+                self.physics.start_drag(gpos.x(), gpos.y())
+                self.fsm.on_mouse_press()
                 event.accept()
 
         def mouseMoveEvent(self, event) -> None:
-            if self._drag_offset is not None and (event.buttons() & Qt.LeftButton):
-                new_pos = event.globalPosition() - self._drag_offset
-                self.move(int(new_pos.x()), int(new_pos.y()))
+            if event.buttons() & Qt.LeftButton:
+                gpos = event.globalPosition()
+                self.stats.record_interaction()
+                self.physics.update_drag(
+                    gpos.x(), gpos.y(), self._grab_offset_x, self._grab_offset_y
+                )
+                self.move(int(self.physics.x), int(self.physics.y))
                 event.accept()
 
         def mouseReleaseEvent(self, event) -> None:
-            self._drag_offset = None
-            event.accept()
+            if event.button() == Qt.LeftButton:
+                self.stats.record_interaction()
+                vx, vy = self.physics.release_drag()
+                self.fsm.on_mouse_release(vx, vy)
+                event.accept()
+
+        def mouseDoubleClickEvent(self, event) -> None:
+            if event.button() == Qt.LeftButton:
+                self.handle_pet()
+                event.accept()
+
+        def handle_pet(self) -> None:
+            self.stats.record_interaction()
+            self.fsm.on_petting()
+            self.spawn_particle("♥", "#FF4081", size=14)
+            quotes = ["I love you! ✨", "Hehe, that tickles! 🌸", "Best friends! 💖", "Yay! 🎉"]
+            self.speech_bubble.show(random.choice(quotes), duration_seconds=3.0)
+
+        def toggle_focus_mode(self) -> None:
+            self.stats.record_activity()
+            if self.stats.focus_active:
+                self.stats.stop_focus()
+                self.fsm.transition_to(State.IDLE)
+                self.speech_bubble.show("Focus session stopped! 😊", duration_seconds=3.0)
+            else:
+                focus_cfg = self.config_manager.get("focus_mode", {})
+                work_mins = focus_cfg.get("work_duration_minutes", 25)
+                break_mins = focus_cfg.get("break_duration_minutes", 5)
+                self.stats.start_focus(work_mins=work_mins, break_mins=break_mins)
+                self.fsm.transition_to(State.FOCUS)
+                self.speech_bubble.show(
+                    f"Focus Mode: {work_mins}m sprint! Let's do this! 🎓",
+                    duration_seconds=4.0,
+                )
+
+        def toggle_sleep(self) -> None:
+            self.stats.record_activity()
+            if self.fsm.state == State.SLEEPING:
+                self.fsm.transition_to(State.STRETCH)
+                self.spawn_particle("!", "#FFB74D", size=14)
+                self.speech_bubble.show("Good morning! ☀️", duration_seconds=3.0)
+            else:
+                self.fsm.transition_to(State.YAWN)
+                self.spawn_particle("z", "#7E57C2", size=12)
+                self.speech_bubble.show("Sweet dreams... 🌙", duration_seconds=3.0)
+
+        def contextMenuEvent(self, event) -> None:
+            menu = QMenu(self)
+            pet_name = self.config_manager.get("pet_name", "Mochi")
+            header = menu.addAction(f"🐾 {pet_name} (Qt Preview)")
+            header.setEnabled(False)
+            menu.addSeparator()
+
+            act_pet = menu.addAction("💖 Pet Mochi")
+            act_pet.triggered.connect(self.handle_pet)
+
+            focus_label = "⏹ Stop Focus" if self.stats.focus_active else "🎓 Start Focus Mode"
+            act_focus = menu.addAction(focus_label)
+            act_focus.triggered.connect(self.toggle_focus_mode)
+
+            sleep_label = "☀️ Wake Up" if self.fsm.state == State.SLEEPING else "🌙 Sleep"
+            act_sleep = menu.addAction(sleep_label)
+            act_sleep.triggered.connect(self.toggle_sleep)
+
+            # Accessories submenu
+            acc_menu = menu.addMenu("🎀 Accessories")
+            for acc in ["None", "Ribbon", "Crown", "Sakura", "Glasses", "Top Hat", "Scarf"]:
+                a = acc_menu.addAction(acc)
+                a.triggered.connect(lambda _=False, name=acc: self._set_accessory(name))
+
+            # Colors submenu
+            col_menu = menu.addMenu("🎨 Fur Color")
+            auto_act = col_menu.addAction("🌈 Auto Pastel Cycle")
+            auto_act.triggered.connect(lambda: self._set_auto_color(True))
+            for label, hex_val in [
+                ("🌸 Blossom Pink", "#FFB6C1"),
+                ("🍮 Cream Puff", "#FFF3B0"),
+                ("☁️ Sky Blue", "#B5EAD7"),
+                ("💜 Lavender", "#E2D1F9"),
+                ("🍑 Warm Peach", "#FFDAB9"),
+            ]:
+                c = col_menu.addAction(label)
+                c.triggered.connect(lambda _=False, h=hex_val: self._set_base_color(h))
+
+            # Test Micro-Behaviours submenu
+            test_menu = menu.addMenu("🧪 Test Behaviours")
+            for label, st in [
+                ("🥱 Yawn → Sleep", State.YAWN),
+                ("🙆 Stretch", State.STRETCH),
+                ("👂 Ear Scratch", State.EAR_SCRATCH),
+                ("👃 Sniff & Nibble", State.SNIFF_NIBBLE),
+                ("💃 Dance", State.DANCING),
+                ("🐇 Hop Wander", State.WANDERING),
+                ("🦘 Jump", State.JUMPING),
+            ]:
+                t_act = test_menu.addAction(label)
+                t_act.triggered.connect(lambda _=False, s=st: self.fsm.transition_to(s))
+
+            menu.addSeparator()
+            act_exit = menu.addAction("✖ Exit Qt Preview")
+            act_exit.triggered.connect(QApplication.instance().quit)
+            menu.exec(event.globalPos())
+
+        def _set_accessory(self, name: str) -> None:
+            self.config_manager.set("accessory", name, auto_save=True)
+            self.spawn_particle("✨", "#FFD700", size=14)
+
+        def _set_auto_color(self, enabled: bool) -> None:
+            self.config_manager.set("auto_color", enabled, auto_save=True)
+
+        def _set_base_color(self, hex_val: str) -> None:
+            self.config_manager.set("base_color", hex_val, auto_save=True)
+            self.config_manager.set("auto_color", False, auto_save=True)
+            self.spawn_particle("✦", hex_val, size=14)
 
         def paintEvent(self, event) -> None:
             painter = QPainter(self)
             painter.setRenderHint(QPainter.Antialiasing, True)
             painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
-            s = max(0.4, min(self.pet_width / 140.0, self.pet_height / 140.0))
-            breath = math.sin(self.anim_tick * 0.085) * 1.2
-            cx = self.pet_width / 2.0
-            cy = self.pet_height / 2.0 + (11.0 - breath * 0.5) * s
-            rx = (39.0 - breath * 0.4) * s
-            ry = (37.0 + breath) * s
+            state = self.fsm.state
+            offset_y, stretch_x = self.physics.get_visual_deformations()
+            vel_speed = math.hypot(self.physics.vx, self.physics.vy)
+            is_docked = self.physics.is_near_home(threshold=30.0)
+            auto_color = self.config_manager.get("auto_color", True)
+            base_color = self.config_manager.get("base_color", "#FFB6C1")
+            accessory = self.config_manager.get("accessory", "None")
 
-            body_hex = get_qt_mood_color(self.base_color, self.state)
+            s = max(0.4, min(self.pet_width / 140.0, self.pet_height / 140.0))
+            is_sleeping = (state == State.SLEEPING)
+            is_tired = (state == State.TIRED)
+            is_moving = (state in [State.WANDERING, State.RETURNING_HOME])
+
+            is_loafing = (is_docked and not is_moving and not is_sleeping and state != State.DRAGGED)
+            target_loaf = 1.0 if is_loafing else 0.0
+            self.loaf_factor += (target_loaf - self.loaf_factor) * 0.12
+
+            breath_speed = 0.045 if is_sleeping else 0.085
+            breath_amp = 1.8 if is_sleeping else 1.2
+            breath_offset = math.sin(self.anim_tick * breath_speed) * breath_amp
+
+            micro_stretch = -4.5 if state == State.STRETCH else 0.0
+            micro_offset_y = (
+                -2.0
+                if state == State.STRETCH
+                else (math.sin(self.anim_tick * 0.9) * 1.2 if state == State.SNIFF_NIBBLE else 0.0)
+            )
+
+            cx = self.pet_width / 2.0
+            cy = self.pet_height / 2.0 + (
+                offset_y + micro_offset_y + 11.0 - (breath_offset * 0.5) + (self.loaf_factor * 2.5)
+            ) * s
+            rx = max(22.0 * s, (39.0 + stretch_x + micro_stretch - (breath_offset * 0.4) + (self.loaf_factor * 3.5)) * s)
+            ry = max(20.0 * s, (37.0 - (stretch_x + micro_stretch) * 0.5 + breath_offset - (self.loaf_factor * 2.5)) * s)
+
+            body_hex = get_qt_mood_color(base_color, state, auto_color=auto_color, color_hue=self.color_hue)
             body_color = QColor(body_hex)
             outline_color = QColor(OUTLINE_COLOR)
-            outline_pen = QPen(outline_color, max(1.5, 2.0 * s), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            outline_pen = QPen(outline_color, max(1.4, 2.0 * s), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
 
-            # 1. Puffball Tail
-            tail_wag = math.sin(self.anim_tick * 0.28) * 2.5 * s
-            tail_cx = cx - rx * 0.82
+            # 1. Fluffy Tail (flips away from cursor)
+            tail_dir = -1.0 if self.mouse_rel_x >= 0 else 1.0
+            tail_wag = math.sin(self.anim_tick * 0.28) * ((2.5 if not is_sleeping else 0.5) * s)
+            tail_cx = cx + tail_dir * (rx * 0.82)
             tail_cy = cy + ry * 0.32 + tail_wag
             tail_r = 11.5 * s
             painter.setPen(outline_pen)
@@ -124,9 +426,27 @@ if PYSIDE6_AVAILABLE:
             painter.drawEllipse(QPointF(tail_cx, tail_cy), tail_r, tail_r)
 
             # 2. Floppy Ears
-            ear_sway = math.sin(self.anim_tick * 0.12) * 3.5
-            self._draw_ear(painter, cx - 14.5 * s, cy - ry * 0.72, -15.0 + ear_sway, -1.0, s, body_color, outline_pen)
-            self._draw_ear(painter, cx + 14.5 * s, cy - ry * 0.72, 15.0 - ear_sway, 1.0, s, body_color, outline_pen)
+            if is_sleeping or is_tired or state == State.YAWN:
+                target_flop_l, target_flop_r = -55.0, 55.0
+            elif state == State.EAR_SCRATCH:
+                target_flop_l = -42.0 + math.sin(self.anim_tick * 0.9) * 8.0
+                target_flop_r = 12.0
+            elif state in [State.EXCITED, State.DANCING, State.STRETCH]:
+                target_flop_l = -5.0 + math.sin(self.anim_tick * 0.5) * 6.0
+                target_flop_r = 5.0 - math.sin(self.anim_tick * 0.5) * 6.0
+            elif state == State.FALLING or vel_speed > 6.0:
+                target_flop_l, target_flop_r = -35.0, 35.0
+            else:
+                ear_sway = math.sin(self.anim_tick * 0.12) * 3.5 + math.sin(self.anim_tick * 0.24) * 1.0
+                loaf_ear_drape = self.loaf_factor * 15.0
+                target_flop_l = -15.0 - loaf_ear_drape + ear_sway
+                target_flop_r = 15.0 + loaf_ear_drape - ear_sway
+
+            self.ear_flop_l += (target_flop_l - self.ear_flop_l) * 0.25
+            self.ear_flop_r += (target_flop_r - self.ear_flop_r) * 0.25
+            ear_head_y = cy - ry * 0.72
+            self._draw_ear(painter, cx - 14.5 * s, ear_head_y, self.ear_flop_l, -1.0, s, body_color, outline_pen)
+            self._draw_ear(painter, cx + 14.5 * s, ear_head_y, self.ear_flop_r, 1.0, s, body_color, outline_pen)
 
             # 3. Chubby Body
             painter.setPen(outline_pen)
@@ -138,54 +458,249 @@ if PYSIDE6_AVAILABLE:
             painter.setBrush(QBrush(QColor(BELLY_COLOR)))
             painter.drawEllipse(QPointF(cx, cy + ry * 0.28), rx * 0.54, ry * 0.52)
 
-            # 5. Paws
-            painter.setPen(outline_pen)
-            painter.setBrush(QBrush(body_color))
-            foot_y = cy + ry - 4.0 * s
-            painter.drawEllipse(QPointF(cx - 22.0 * s, foot_y), 12.0 * s, 7.5 * s)
-            painter.drawEllipse(QPointF(cx + 22.0 * s, foot_y), 12.0 * s, 7.5 * s)
-
-            # 6. Cheek Blush
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QBrush(QColor(BLUSH_COLOR)))
-            painter.drawEllipse(QPointF(cx - rx * 0.68, cy + 3.0 * s), 8.0 * s, 4.5 * s)
-            painter.drawEllipse(QPointF(cx + rx * 0.68, cy + 3.0 * s), 8.0 * s, 4.5 * s)
-
-            # 7. Anime Eyes
-            eye_lx = cx - 13.0 * s
-            eye_rx = cx + 13.0 * s
-            eye_y = cy - 6.5 * s
-            if self.is_blinking:
+            # 5. Paws / Feet
+            if not is_sleeping:
+                step_phase = math.sin(self.anim_tick * 0.45) * (3.5 * s) if is_moving else 0.0
+                left_foot_y = cy + ry - 4.0 * s + step_phase
+                right_foot_y = cy + ry - 4.0 * s - step_phase
+                foot_w = max(6.0 * s, (12.0 - self.loaf_factor * 3.5) * s)
+                foot_h = max(4.0 * s, (7.5 - self.loaf_factor * 2.5) * s)
+                foot_spacing = (22.0 - self.loaf_factor * 9.0) * s
                 painter.setPen(outline_pen)
-                painter.drawLine(QPointF(eye_lx - 7.5 * s, eye_y), QPointF(eye_lx + 7.5 * s, eye_y))
-                painter.drawLine(QPointF(eye_rx - 7.5 * s, eye_y), QPointF(eye_rx + 7.5 * s, eye_y))
+                painter.setBrush(QBrush(body_color))
+                painter.drawEllipse(QPointF(cx - foot_spacing, left_foot_y), foot_w, foot_h)
+                painter.drawEllipse(QPointF(cx + foot_spacing, right_foot_y), foot_w, foot_h)
+
+            # 6. Cursor Curiosity & Head Tilt
+            dist = math.hypot(self.mouse_rel_x, self.mouse_rel_y) or 1.0
+            target_tilt = (
+                (self.mouse_rel_x / dist) * min(3.0 * s, dist * 0.035 * s)
+                if (not is_sleeping and dist < 180.0 * s)
+                else 0.0
+            )
+            self.head_tilt_x += (target_tilt - self.head_tilt_x) * 0.15
+            face_cx = cx + self.head_tilt_x
+
+            # 7. Rosy Cheek Blush
+            if not is_sleeping:
+                blush_rx = (8.0 + breath_offset * 0.3) * s
+                blush_ry = 4.5 * s
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QBrush(QColor(BLUSH_COLOR)))
+                painter.drawEllipse(QPointF(face_cx - rx * 0.68, cy + 3.0 * s), blush_rx, blush_ry)
+                painter.drawEllipse(QPointF(face_cx + rx * 0.68, cy + 3.0 * s), blush_rx, blush_ry)
+
+            # 8. Whiskers
+            whisker_speed = 1.0 if state == State.SNIFF_NIBBLE else 0.3
+            whisker_amp = 2.8 if state == State.SNIFF_NIBBLE else 1.5
+            whisker_wiggle = math.sin(self.anim_tick * whisker_speed) * (whisker_amp * s) if not is_sleeping else 0.0
+            painter.setPen(QPen(outline_color, max(1.1, 1.4 * s), Qt.SolidLine, Qt.RoundCap))
+            painter.drawLine(QPointF(face_cx - 18.0 * s, cy + 3.0 * s), QPointF(face_cx - 34.0 * s, cy + 1.0 * s + whisker_wiggle))
+            painter.drawLine(QPointF(face_cx - 18.0 * s, cy + 6.5 * s), QPointF(face_cx - 32.0 * s, cy + 8.5 * s - whisker_wiggle))
+            painter.drawLine(QPointF(face_cx + 18.0 * s, cy + 3.0 * s), QPointF(face_cx + 34.0 * s, cy + 1.0 * s + whisker_wiggle))
+            painter.drawLine(QPointF(face_cx + 18.0 * s, cy + 6.5 * s), QPointF(face_cx + 32.0 * s, cy + 8.5 * s - whisker_wiggle))
+
+            # 9. Pupil Tracking & Anime Eyes
+            pupil_max = 4.0 * s
+            pupil_x = (self.mouse_rel_x / dist) * min(pupil_max, dist * 0.07 * s)
+            pupil_y = (self.mouse_rel_y / dist) * min(pupil_max, dist * 0.07 * s)
+            eye_lx = face_cx - 13.0 * s
+            eye_rx = face_cx + 13.0 * s
+            eye_y = cy - 6.5 * s
+
+            if is_sleeping:
+                painter.setPen(outline_pen)
+                painter.setBrush(Qt.NoBrush)
+                painter.drawArc(QRectF(eye_lx - 7.5 * s, eye_y - 4.0 * s, 15.0 * s, 11.5 * s), 180 * 16, 180 * 16)
+                painter.drawArc(QRectF(eye_rx - 7.5 * s, eye_y - 4.0 * s, 15.0 * s, 11.5 * s), 180 * 16, 180 * 16)
+            elif self.is_blinking:
+                painter.setPen(outline_pen)
+                painter.drawLine(QPointF(eye_lx - 7.5 * s, eye_y + 1.0 * s), QPointF(eye_lx + 7.5 * s, eye_y + 1.0 * s))
+                painter.drawLine(QPointF(eye_rx - 7.5 * s, eye_y + 1.0 * s), QPointF(eye_rx + 7.5 * s, eye_y + 1.0 * s))
+            elif state in [State.DANCING, State.STRETCH]:
+                painter.setPen(QPen(outline_color, max(1.8, 2.5 * s), Qt.SolidLine, Qt.RoundCap))
+                painter.drawLine(QPointF(eye_lx - 7.5 * s, eye_y - 4.5 * s), QPointF(eye_lx, eye_y))
+                painter.drawLine(QPointF(eye_lx - 7.5 * s, eye_y + 4.5 * s), QPointF(eye_lx, eye_y))
+                painter.drawLine(QPointF(eye_rx, eye_y), QPointF(eye_rx + 7.5 * s, eye_y - 4.5 * s))
+                painter.drawLine(QPointF(eye_rx, eye_y), QPointF(eye_rx + 7.5 * s, eye_y + 4.5 * s))
+            elif state == State.YAWN:
+                painter.setPen(outline_pen)
+                painter.drawLine(QPointF(eye_lx - 7.5 * s, eye_y), QPointF(eye_lx + 7.5 * s, eye_y + 1.5 * s))
+                painter.drawLine(QPointF(eye_rx - 7.5 * s, eye_y + 1.5 * s), QPointF(eye_rx + 7.5 * s, eye_y))
+            elif state == State.FOCUS:
+                glass_r = 8.5 * s
+                painter.setPen(outline_pen)
+                painter.setBrush(Qt.NoBrush)
+                painter.drawEllipse(QPointF(eye_lx, eye_y), glass_r, glass_r)
+                painter.drawEllipse(QPointF(eye_rx, eye_y), glass_r, glass_r)
+                painter.drawLine(QPointF(eye_lx + glass_r, eye_y), QPointF(eye_rx - glass_r, eye_y))
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QBrush(QColor(PUPIL_COLOR)))
+                painter.drawEllipse(QPointF(eye_lx, eye_y), 2.8 * s, 2.8 * s)
+                painter.drawEllipse(QPointF(eye_rx, eye_y), 2.8 * s, 2.8 * s)
+            elif vel_speed > 8.0 or state == State.FALLING:
+                for ex in (eye_lx, eye_rx):
+                    painter.setPen(outline_pen)
+                    painter.setBrush(QBrush(QColor("#FFFFFF")))
+                    painter.drawEllipse(QPointF(ex, eye_y), 7.5 * s, 7.5 * s)
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QBrush(QColor(PUPIL_COLOR)))
+                    painter.drawEllipse(QPointF(ex, eye_y), 3.8 * s, 3.8 * s)
             else:
                 for ex in (eye_lx, eye_rx):
                     painter.setPen(outline_pen)
                     painter.setBrush(QBrush(QColor("#FFFFFF")))
                     painter.drawEllipse(QPointF(ex, eye_y), 8.0 * s, 10.5 * s)
+                    px, py = ex + pupil_x, eye_y + pupil_y
                     painter.setPen(Qt.NoPen)
                     painter.setBrush(QBrush(QColor(PUPIL_COLOR)))
-                    painter.drawEllipse(QPointF(ex, eye_y), 5.0 * s, 6.0 * s)
+                    painter.drawEllipse(QPointF(px, py), 5.0 * s, 6.0 * s)
                     painter.setBrush(QBrush(QColor("#FFFFFF")))
-                    painter.drawEllipse(QPointF(ex - 2.2 * s, eye_y - 2.8 * s), 1.8 * s, 1.8 * s)
+                    painter.drawEllipse(QPointF(px - 2.2 * s, py - 2.8 * s), 1.8 * s, 1.8 * s)
+                    painter.drawEllipse(QPointF(px + 2.2 * s, py + 2.2 * s), 1.0 * s, 1.0 * s)
 
-            # 8. Nose & Split Lip (:3)
-            nose_y = cy + 2.0 * s
+            # 10. Nose, Mouth & Scratching Paw
+            nose_twitch = math.sin(self.anim_tick * 1.1) * (1.8 * s) if state == State.SNIFF_NIBBLE else 0.0
+            nose_y = cy + 2.0 * s + nose_twitch
             painter.setPen(Qt.NoPen)
             painter.setBrush(QBrush(QColor(NOSE_COLOR)))
-            nose_poly = QPolygonF([
-                QPointF(cx - 3.2 * s, nose_y),
-                QPointF(cx + 3.2 * s, nose_y),
-                QPointF(cx, nose_y + 3.2 * s),
-            ])
-            painter.drawPolygon(nose_poly)
+            painter.drawPolygon(QPolygonF([
+                QPointF(face_cx - 3.2 * s, nose_y),
+                QPointF(face_cx + 3.2 * s, nose_y),
+                QPointF(face_cx, nose_y + 3.2 * s),
+            ]))
 
-            painter.setPen(QPen(outline_color, max(1.2, 1.4 * s), Qt.SolidLine, Qt.RoundCap))
-            painter.setBrush(Qt.NoBrush)
-            painter.drawLine(QPointF(cx, nose_y + 3.2 * s), QPointF(cx, nose_y + 6.0 * s))
-            painter.drawArc(QRectF(cx - 7.5 * s, nose_y + 2.0 * s, 7.5 * s, 6.8 * s), 200 * 16, 140 * 16)
-            painter.drawArc(QRectF(cx, nose_y + 2.0 * s, 7.5 * s, 6.8 * s), 200 * 16, 140 * 16)
+            if state == State.YAWN:
+                painter.setPen(outline_pen)
+                painter.setBrush(QBrush(QColor("#FF85A1")))
+                painter.drawEllipse(QPointF(face_cx, nose_y + 9.5 * s), 5.5 * s, 5.2 * s)
+            elif state in [State.EXCITED, State.DANCING]:
+                painter.setPen(outline_pen)
+                painter.setBrush(QBrush(QColor("#FF6B6B")))
+                painter.drawEllipse(QPointF(face_cx, nose_y + 8.2 * s), 4.5 * s, 3.8 * s)
+            else:
+                painter.setPen(QPen(outline_color, max(1.2, 1.4 * s), Qt.SolidLine, Qt.RoundCap))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawLine(QPointF(face_cx, nose_y + 3.2 * s), QPointF(face_cx, nose_y + 6.0 * s))
+                painter.drawArc(QRectF(face_cx - 7.5 * s, nose_y + 2.0 * s, 7.5 * s, 6.8 * s), 200 * 16, 140 * 16)
+                painter.drawArc(QRectF(face_cx, nose_y + 2.0 * s, 7.5 * s, 6.8 * s), 200 * 16, 140 * 16)
+
+            if state == State.EAR_SCRATCH:
+                scratch_y = cy - ry * 0.45 + math.sin(self.anim_tick * 0.9) * (3.5 * s)
+                scratch_x = cx - rx * 0.85
+                painter.setPen(outline_pen)
+                painter.setBrush(QBrush(body_color))
+                painter.drawEllipse(QPointF(scratch_x, scratch_y), 6.0 * s, 5.0 * s)
+
+            # 11. Accessories
+            self._draw_accessory(painter, accessory, face_cx, cy, rx, ry, s, outline_pen)
+
+            # 12. Floating Particles
+            for p in self.particles:
+                painter.setPen(QColor(p["color"]))
+                painter.setFont(QFont("Segoe UI", p["size"], QFont.Bold))
+                painter.drawText(QPointF(p["x"], p["y"]), p["text"])
+
+            # 13. Anti-Aliased Speech Bubble
+            if self.speech_bubble.is_active and self.speech_bubble.text:
+                self._draw_speech_bubble(painter, cx, max(4.0, cy - ry - 20.0 * s), s)
+
+        def _draw_speech_bubble(self, painter: "QPainter", pet_cx: float, pet_top_y: float, s: float) -> None:
+            text = self.speech_bubble.text
+            font = QFont("Segoe UI", max(7, int(8.5 * s)), QFont.DemiBold)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            max_w = int(self.pet_width - 14)
+            text_rect = fm.boundingRect(QRectF(0, 0, max_w, 100).toRect(), Qt.TextWordWrap | Qt.AlignCenter, text)
+
+            bw = min(self.pet_width - 8.0, max(65.0 * s, text_rect.width() + 14.0 * s))
+            bh = max(20.0 * s, text_rect.height() + 10.0 * s)
+            bx = max(4.0, min(self.pet_width - bw - 4.0, pet_cx - bw / 2.0))
+            by = max(3.0, min(pet_top_y - bh - 4.0 * s, self.pet_height - bh - 3.0))
+
+            rect = QRectF(bx, by, bw, bh)
+            painter.setPen(QPen(QColor("#D0C4B8"), 1.2))
+            painter.setBrush(QBrush(QColor(255, 252, 248, 242)))
+            painter.drawRoundedRect(rect, 7.0 * s, 7.0 * s)
+            painter.setPen(QColor("#2C3E50"))
+            painter.drawText(rect, Qt.TextWordWrap | Qt.AlignCenter, text)
+
+        def _draw_accessory(
+            self,
+            painter: "QPainter",
+            accessory: str,
+            cx: float,
+            cy: float,
+            rx: float,
+            ry: float,
+            s: float,
+            outline_pen: "QPen",
+        ) -> None:
+            if not accessory or accessory in ("None", "🐾 Natural (None)", "🐾 Natural"):
+                return
+            acc_lower = accessory.lower()
+
+            if "ribbon" in acc_lower or "bow" in acc_lower:
+                rx_pos, ry_pos = cx - rx * 0.55, cy - ry * 0.75
+                painter.setPen(outline_pen)
+                painter.setBrush(QBrush(QColor("#FF6B81")))
+                painter.drawEllipse(QRectF(rx_pos - 11.0 * s, ry_pos - 7.5 * s, 11.0 * s, 13.0 * s))
+                painter.drawEllipse(QRectF(rx_pos, ry_pos - 7.5 * s, 11.0 * s, 13.0 * s))
+                painter.setBrush(QBrush(QColor("#FF3366")))
+                painter.drawEllipse(QPointF(rx_pos, ry_pos), 3.8 * s, 3.8 * s)
+            elif "crown" in acc_lower:
+                top_y = cy - ry - 3.5 * s
+                crown_poly = QPolygonF([
+                    QPointF(cx - 15.0 * s, top_y),
+                    QPointF(cx - 18.0 * s, top_y - 16.0 * s),
+                    QPointF(cx - 7.5 * s, top_y - 7.0 * s),
+                    QPointF(cx, top_y - 20.0 * s),
+                    QPointF(cx + 7.5 * s, top_y - 7.0 * s),
+                    QPointF(cx + 18.0 * s, top_y - 16.0 * s),
+                    QPointF(cx + 15.0 * s, top_y),
+                ])
+                painter.setPen(QPen(QColor("#B8860B"), max(1.2, 1.4 * s)))
+                painter.setBrush(QBrush(QColor("#FFD700")))
+                painter.drawPolygon(crown_poly)
+                painter.setBrush(QBrush(QColor("#FF1744")))
+                painter.drawEllipse(QPointF(cx, top_y - 6.2 * s), 2.8 * s, 2.8 * s)
+            elif "sakura" in acc_lower or "flower" in acc_lower:
+                fx, fy = cx - rx * 0.6, cy - ry * 0.65
+                painter.setPen(QPen(QColor("#FF85A1"), 1.0))
+                painter.setBrush(QBrush(QColor("#FFB7C5")))
+                for angle in (0, 72, 144, 216, 288):
+                    rad = math.radians(angle)
+                    painter.drawEllipse(
+                        QPointF(fx + math.cos(rad) * 6.5 * s, fy + math.sin(rad) * 6.5 * s),
+                        5.5 * s,
+                        5.5 * s,
+                    )
+                painter.setPen(QPen(QColor("#FFA000"), 1.0))
+                painter.setBrush(QBrush(QColor("#FFE082")))
+                painter.drawEllipse(QPointF(fx, fy), 3.0 * s, 3.0 * s)
+            elif "glasses" in acc_lower:
+                gr = 9.0 * s
+                gl_x, gr_x, gy = cx - 16.5 * s, cx + 16.5 * s, cy - 2.0 * s
+                painter.setPen(QPen(QColor("#2C3E50"), max(1.4, 1.8 * s)))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawEllipse(QPointF(gl_x, gy), gr, gr)
+                painter.drawEllipse(QPointF(gr_x, gy), gr, gr)
+                painter.drawLine(QPointF(gl_x + gr, gy), QPointF(gr_x - gr, gy))
+            elif "hat" in acc_lower:
+                hx, hy = cx + 3.5 * s, cy - ry - 2.0 * s
+                painter.setPen(QPen(QColor("#1A1A1A"), max(1.2, 1.4 * s)))
+                painter.setBrush(QBrush(QColor("#2B2B2B")))
+                painter.drawEllipse(QPointF(hx, hy + 0.8 * s), 20.0 * s, 4.8 * s)
+                painter.setBrush(QBrush(QColor("#383838")))
+                painter.drawRect(QRectF(hx - 13.0 * s, hy - 21.0 * s, 26.0 * s, 21.0 * s))
+                painter.setBrush(QBrush(QColor("#E74C3C")))
+                painter.drawRect(QRectF(hx - 13.0 * s, hy - 6.5 * s, 26.0 * s, 6.5 * s))
+            elif "scarf" in acc_lower:
+                sy = cy + ry * 0.55
+                painter.setPen(QPen(QColor("#E57373"), max(1.2, 1.4 * s)))
+                painter.setBrush(QBrush(QColor("#FF9AA2")))
+                painter.drawEllipse(QRectF(cx - 22.0 * s, sy - 5.5 * s, 44.0 * s, 14.5 * s))
+                painter.drawRect(QRectF(cx + 7.5 * s, sy + 2.0 * s, 9.0 * s, 18.0 * s))
 
         def _draw_ear(
             self,

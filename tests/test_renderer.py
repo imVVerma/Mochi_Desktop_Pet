@@ -34,7 +34,11 @@ def test_blend_hex_color_bounds():
 
 
 def test_qt_prototype_import_and_mood_color():
-    """Verify ui.qt_renderer imports cleanly even without PySide6 and computes mood tints."""
-    tinted = get_qt_mood_color("#FFB6C1", State.FOCUS)
+    """Verify ui.qt_renderer imports cleanly and computes mood tints (both static and auto)."""
+    tinted = get_qt_mood_color("#FFB6C1", State.FOCUS, auto_color=False)
     assert tinted.startswith("#")
     assert len(tinted) == 7
+
+    auto_tinted = get_qt_mood_color("#FFB6C1", State.IDLE, auto_color=True, color_hue=0.5)
+    assert auto_tinted.startswith("#")
+    assert len(auto_tinted) == 7
