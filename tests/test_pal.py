@@ -30,3 +30,13 @@ def test_cross_platform_instance_lock():
 def test_window_pal_helpers():
     # Verify DPI and window configuration functions execute safely
     apply_dpi_awareness()
+
+
+def test_system_idle_seconds():
+    idle_s = DisplayMetrics.get_system_idle_seconds()
+    if sys.platform == "win32":
+        assert idle_s is not None
+        assert isinstance(idle_s, float)
+        assert idle_s >= 0.0
+    else:
+        assert idle_s is None

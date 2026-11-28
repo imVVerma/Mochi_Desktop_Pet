@@ -7,47 +7,63 @@ from typing import Any, Dict
 logger = logging.getLogger("DesktopPet.Config")
 
 
+def get_default_user_config_path() -> str:
+    """Returns canonical OS-specific user configuration path (%APPDATA%/Mochi/config.json)."""
+    if sys.platform == "win32":
+        base_dir = os.environ.get("APPDATA") or os.path.expanduser("~")
+        config_dir = os.path.join(base_dir, "Mochi")
+    elif sys.platform == "darwin":
+        config_dir = os.path.expanduser("~/Library/Application Support/Mochi")
+    else:
+        config_dir = os.path.expanduser("~/.config/mochi")
+    return os.path.join(config_dir, "config.json")
+
+
 def resolve_config_path(preferred_path: str = "config.json") -> str:
-    """Safely resolves the path to config.json across standalone EXE and script environments."""
+    """Safely resolves the path to config.json across standalone EXE and script environments.
+
+    If preferred_path is an absolute path or custom relative path, it is respected.
+    Otherwise, defaults to the canonical user profile directory (%APPDATA%/Mochi/config.json)
+    to ensure persistence and write permissions in all deployment environments.
+    """
     if os.path.isabs(preferred_path):
         return preferred_path
 
-    # 1. If running as compiled PyInstaller executable, check next to the EXE
+    # If an explicit relative path other than default "config.json" was provided
+    if preferred_path != "config.json":
+        return os.path.abspath(preferred_path)
+
+    canonical_path = get_default_user_config_path()
+    if os.path.exists(canonical_path):
+        return canonical_path
+
+    # Check if a seed config exists next to executable or in current directory
+    seed_candidate = None
     if getattr(sys, "frozen", False):
         exe_dir = os.path.dirname(sys.executable)
         candidate = os.path.join(exe_dir, preferred_path)
         if os.path.exists(candidate):
-            return candidate
-        # Verify if directory is writable
-        try:
-            test_file = os.path.join(exe_dir, ".pet_write_test")
-            with open(test_file, "w") as f:
-                f.write("1")
-            os.remove(test_file)
-            return candidate
-        except Exception:
-            pass
+            seed_candidate = candidate
+    if not seed_candidate and os.path.exists(preferred_path):
+        seed_candidate = os.path.abspath(preferred_path)
 
-    # 2. Check current working directory or relative to root
-    if os.path.exists(preferred_path):
-        return os.path.abspath(preferred_path)
-
-    # 3. Test if current directory is writable
+    # Ensure canonical directory exists
+    canonical_dir = os.path.dirname(canonical_path)
     try:
-        test_file = ".pet_write_test"
-        with open(test_file, "w") as f:
-            f.write("1")
-        os.remove(test_file)
+        os.makedirs(canonical_dir, exist_ok=True)
+        if seed_candidate and os.path.exists(seed_candidate):
+            import shutil
+            try:
+                shutil.copy2(seed_candidate, canonical_path)
+                logger.info("Seeded canonical config from '%s' to '%s'", seed_candidate, canonical_path)
+            except Exception as e:
+                logger.debug("Could not copy seed config from '%s' to '%s': %s", seed_candidate, canonical_path, e)
+        return canonical_path
+    except Exception as e:
+        logger.warning("Could not create canonical config dir '%s': %s. Falling back to local.", canonical_dir, e)
+        if seed_candidate:
+            return seed_candidate
         return os.path.abspath(preferred_path)
-    except Exception:
-        # Fallback to user AppData / home directory if directory is write-protected
-        appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
-        safe_dir = os.path.join(appdata, "DesktopPet")
-        try:
-            os.makedirs(safe_dir, exist_ok=True)
-            return os.path.join(safe_dir, preferred_path)
-        except Exception:
-            return os.path.abspath(preferred_path)
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {

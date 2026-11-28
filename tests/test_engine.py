@@ -66,3 +66,40 @@ def test_pet_engine_start_with_toggle_event(mock_tkinter, tmp_path):
     engine.window.root.mainloop = lambda: engine.exit_app()
     engine.start()
     assert engine.is_running is False
+
+
+def test_apply_preferences_updates_idle_sleep_seconds(mock_tkinter, tmp_path):
+    """Verify apply_preferences correctly propagates idle_sleep_seconds to stats."""
+    config_file = tmp_path / "engine_pref_config.json"
+    from core.engine import PetEngine
+
+    engine = PetEngine(config_path=str(config_file))
+    assert engine.stats.idle_sleep_seconds == 180
+
+    new_cfg = dict(engine.config_manager.data)
+    new_cfg["circadian"] = {
+        "bedtime_hour": 22,
+        "wake_hour": 8,
+        "idle_dock_seconds": 20,
+        "idle_sleep_seconds": 300,
+    }
+    engine.apply_preferences(new_cfg)
+    assert engine.stats.idle_sleep_seconds == 300
+    assert engine.stats.idle_dock_seconds == 20
+    assert engine.stats.bedtime_hour == 22
+
+
+def test_toggle_focus_mode_stop_message(mock_tkinter, tmp_path):
+    """Verify toggling focus mode off displays 'stopped' instead of misleading 'paused'."""
+    config_file = tmp_path / "engine_focus_config.json"
+    from core.engine import PetEngine
+
+    engine = PetEngine(config_path=str(config_file))
+    engine.toggle_focus_mode()
+    assert engine.stats.focus_active is True
+
+    engine.toggle_focus_mode()
+    assert engine.stats.focus_active is False
+    assert engine.stats.focus_seconds_remaining == 0
+    assert engine.renderer.speech_bubble.text == "Focus session stopped! 😊"
+

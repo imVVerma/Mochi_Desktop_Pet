@@ -7,6 +7,7 @@ import tkinter as tk
 from typing import Optional
 from core.config import ConfigManager
 from core.fsm import PetFSM, State
+from core.pal.display import DisplayMetrics
 from core.physics import PhysicsEngine, get_virtual_screen_bounds, get_primary_taskbar_height
 from core.stats import PetStats
 from ui.canvas_renderer import CanvasRenderer
@@ -137,7 +138,7 @@ class PetEngine:
         if self.stats.focus_active:
             self.stats.stop_focus()
             self.fsm.transition_to(State.IDLE)
-            self.renderer.speech_bubble.show("Focus session paused! 😊", duration_seconds=3.0)
+            self.renderer.speech_bubble.show("Focus session stopped! 😊", duration_seconds=3.0)
         else:
             focus_cfg = self.config_manager.get("focus_mode", {})
             work_mins = focus_cfg.get("work_duration_minutes", 25)
@@ -181,18 +182,6 @@ class PetEngine:
         self.config_manager.data = new_config
         self.config_manager.save()
 
-        # Sync dist/config.json if running as standalone or adjacent
-        try:
-            import json
-            import os
-            ws = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            dist_cfg = os.path.join(ws, "dist", "config.json")
-            if os.path.exists(os.path.dirname(dist_cfg)):
-                with open(dist_cfg, "w", encoding="utf-8") as f:
-                    json.dump(new_config, f, indent=2, ensure_ascii=False)
-        except Exception:
-            pass
-
         # Apply hotkey changes
         hotkeys = new_config.get("hotkeys", {})
         if hasattr(self, "window") and self.window:
@@ -200,8 +189,8 @@ class PetEngine:
             new_name = new_config.get("pet_name", "Mochi")
             try:
                 self.window.menu.entryconfigure(0, label=f"🐾 {new_name} — Desk Companion")
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Could not update menu label: %s", e)
 
         # Apply scale changes dynamically
         new_scale = float(new_config.get("scale", 1.0))
@@ -218,8 +207,8 @@ class PetEngine:
                 try:
                     self.window.canvas.config(width=new_w, height=new_h)
                     self.window.set_position(self.physics.x, self.physics.y)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Could not update canvas geometry: %s", e)
             if hasattr(self, "renderer") and self.renderer:
                 self.renderer.width = new_w
                 self.renderer.height = new_h
@@ -234,6 +223,7 @@ class PetEngine:
         self.stats.bedtime_hour = circ.get("bedtime_hour", 23)
         self.stats.wake_hour = circ.get("wake_hour", 7)
         self.stats.idle_dock_seconds = circ.get("idle_dock_seconds", 15)
+        self.stats.idle_sleep_seconds = circ.get("idle_sleep_seconds", 180)
 
         wellness = new_config.get("wellness_reminders", {})
         self.stats.reminders_enabled = wellness.get("enabled", True)
@@ -261,8 +251,16 @@ class PetEngine:
 
             # Query mouse cursor position
             mx, my = self.window.get_pointer_position()
-            if (mx, my) != self.last_pointer_pos:
+
+            # Query system-wide idle time (includes keyboard typing across all apps)
+            sys_idle = DisplayMetrics.get_system_idle_seconds()
+            if sys_idle is not None:
+                if sys_idle < 1.0:
+                    self.stats.record_activity()
+            elif (mx, my) != self.last_pointer_pos:
                 self.stats.record_activity()
+
+            if (mx, my) != self.last_pointer_pos:
                 self.last_pointer_pos = (mx, my)
 
             # Relative vector to mouse for eye tracking & proximity
@@ -322,8 +320,8 @@ class PetEngine:
             if self.is_running and hasattr(self, "window") and self.window and self.window.root:
                 try:
                     self.window.root.after(tick_interval, self.update_loop)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Failed scheduling next update_loop: %s", e)
 
     def wall_clock_loop(self) -> None:
         """Runs once per second: checks hot-reloading, advances Pomodoro & wellness reminders."""
@@ -348,8 +346,8 @@ class PetEngine:
             if self.is_running and hasattr(self, "window") and self.window and self.window.root:
                 try:
                     self.window.root.after(1000, self.wall_clock_loop)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Failed scheduling next wall_clock_loop: %s", e)
 
     def start(self) -> None:
         """Starts main event loop and toggle event listener."""
@@ -376,10 +374,10 @@ class PetEngine:
         if hasattr(self, "tray") and self.tray:
             try:
                 self.tray.stop()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Failed stopping tray: %s", e)
         if hasattr(self, "window") and self.window:
             try:
                 self.window.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Failed closing window: %s", e)

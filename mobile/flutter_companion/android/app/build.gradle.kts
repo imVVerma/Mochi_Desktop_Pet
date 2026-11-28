@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -30,12 +33,29 @@ android {
 
     signingConfigs {
         create("release") {
-            val keystoreFile = file("mochi-release.jks")
-            if (keystoreFile.exists()) {
-                keyAlias = "mochi"
-                keyPassword = "mochipet2026"
+            val keystorePropertiesFile = rootProject.file("key.properties")
+            val keystoreProperties = Properties()
+            if (keystorePropertiesFile.exists()) {
+                keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+            }
+
+            val keyAliasVal = keystoreProperties.getProperty("keyAlias") ?: System.getenv("KEY_ALIAS")
+            val keyPasswordVal = keystoreProperties.getProperty("keyPassword") ?: System.getenv("KEY_PASSWORD")
+            val storePasswordVal = keystoreProperties.getProperty("storePassword") ?: System.getenv("STORE_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD")
+            val storeFileProp = keystoreProperties.getProperty("storeFile") ?: System.getenv("STORE_FILE")
+
+            val keystoreFile = if (storeFileProp != null) {
+                val f = rootProject.file(storeFileProp)
+                if (f.exists()) f else file(storeFileProp)
+            } else {
+                file("mochi-release.jks")
+            }
+
+            if (keystoreFile.exists() && keyAliasVal != null && keyPasswordVal != null && storePasswordVal != null) {
+                keyAlias = keyAliasVal
+                keyPassword = keyPasswordVal
                 storeFile = keystoreFile
-                storePassword = "mochipet2026"
+                storePassword = storePasswordVal
             } else {
                 keyAlias = signingConfigs.getByName("debug").keyAlias
                 keyPassword = signingConfigs.getByName("debug").keyPassword

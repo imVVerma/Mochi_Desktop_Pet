@@ -261,3 +261,90 @@ A living development log of every session, design decision, architectural pivot,
   * Unit test suite passed (`tests/test_settings_dialog.py` passed).
   * Full Python test suite passed (`29/29 passed` in 56.0s).
   * Successfully rebuilt standalone executable `dist/DesktopPet.exe` via PyInstaller (17.9 MB).
+
+---
+
+## Session 15: Security Hardening, Config Hygiene & Correctness Auditing (Nov 29, 2026)
+**Focus:** Address security findings in Android signing, repo hygiene by untracking built binaries, migrate canonical configuration storage to `%APPDATA%/Mochi/config.json`, and fix stats/focus/idle correctness bugs.
+
+* **Security Hardening (Android Release Signing):**
+  * Removed hardcoded keystore passwords (`mochipet2026`) from `mobile/flutter_companion/android/app/build.gradle.kts`.
+  * Implemented dynamic keystore configuration loading from `key.properties` (with environment variable fallback `KEY_ALIAS`, `KEY_PASSWORD`, `STORE_PASSWORD`, `STORE_FILE`) and graceful fallback to `debug` signing when absent.
+  * Created `mobile/flutter_companion/android/key.properties.example` template with instructions.
+  * Added `key.properties` and keystore extensions (`*.jks`, `*.keystore`) to `.gitignore`.
+* **Repo Hygiene & Binary Untracking:**
+  * Updated `.gitignore` to ignore `dist/`, `build/`, `*.exe`, and `*.apk`.
+  * Untracked previously committed compiled binaries (`dist/DesktopPet.exe`, `dist/config.json`, `dist/mochi_settings_redesign_preview.png`) from git index without deleting local files.
+* **Canonical User Configuration Migration:**
+  * Updated `core/config.py` with `get_default_user_config_path()` pointing to `%APPDATA%/Mochi/config.json` on Windows (and `~/.config/mochi/config.json` on POSIX).
+  * Implemented automatic directory creation and seed migration from local/bundled `config.json` if user config does not yet exist.
+  * Removed the hardcoded `dist/config.json` sync block in `core/engine.py` (`apply_preferences`).
+  * Replaced bare `except: pass` blocks across `core/engine.py` with structured `logger.debug` logging.
+* **Timer, Focus & Idle Correctness Fixes:**
+  * **Dynamic Break Duration:** Updated `core/stats.py` (`tick_second`) to dynamically interpolate the user's configured break duration (e.g. `Time for a {break_mins}-minute break! ☕`) instead of hardcoding 5 minutes.
+  * **Accurate Focus Stopping Message:** Changed `core/engine.py` (`toggle_focus_mode`) speech bubble from `"Focus session paused! 😊"` to `"Focus session stopped! 😊"`, correctly reflecting that stopping resets the timer to 0 rather than pausing.
+  * **System-Wide Idle Detection:** Implemented `DisplayMetrics.get_system_idle_seconds()` in `core/pal/display.py` via Win32 `user32.GetLastInputInfo` and `kernel32.GetTickCount`. This allows typing documents or coding across any OS window to prevent Mochi from falling asleep, without requiring keylogging or elevated permissions.
+  * **Circadian Idle Settings Propagation:** Added `idle_sleep_seconds` synchronization in `core/engine.py` (`apply_preferences`).
+* **Test Suite Expansion:**
+  * Added `tests/test_stats.py` covering dynamic break duration formatting, focus stop timer reset, activity tracking, and natural stat decay.
+  * Added tests in `tests/test_engine.py` verifying `apply_preferences` updates `idle_sleep_seconds` and `toggle_focus_mode` shows "Focus session stopped! 😊".
+  * Added test in `tests/test_pal.py` verifying `DisplayMetrics.get_system_idle_seconds()` on Windows and non-Windows.
+  * Added test in `tests/test_config.py` verifying canonical AppData path resolution.
+* **Files edited:**
+  * `mobile/flutter_companion/android/app/build.gradle.kts`
+  * `mobile/flutter_companion/android/key.properties.example`
+  * `.gitignore`
+  * `core/config.py`
+  * `core/engine.py`
+  * `core/pal/display.py`
+  * `core/stats.py`
+  * `tests/test_config.py`
+  * `tests/test_engine.py`
+  * `tests/test_pal.py`
+  * `tests/test_stats.py`
+  * `diary.md`
+* **Verification:**
+  * Full Python test suite passed (33/33 tests passing).
+
+---
+
+## Session 15: Security & Hygiene Audit, Config Migration, and Correctness Fixes (Nov 29, 2026)
+**Focus:** Address security, configuration hygiene, and behavior correctness identified during comprehensive architectural review: secure Android keystore signing, untrack large build artifacts from git, migrate canonical configuration to OS user profiles (`%APPDATA%/Mochi/config.json`), fix dynamic break-timer messages, correct focus-stop state terminology, implement OS-wide input idle detection via Win32 `GetLastInputInfo`, and ensure `idle_sleep_seconds` propagates dynamically.
+
+* **Android Keystore Security & Release Signing:**
+  * Audited git history and confirmed `mochi-release.jks` was never committed.
+  * Replaced plaintext passwords (`"mochipet2026"`) in `mobile/flutter_companion/android/app/build.gradle.kts` with dynamic loading from `key.properties` (or environment variables `KEY_ALIAS`, `KEY_PASSWORD`, `STORE_PASSWORD`), gracefully falling back to `debug` signing if absent.
+  * Created `mobile/flutter_companion/android/key.properties.example` template with clear instructions to prevent secret leaks.
+  * Updated `.gitignore` to prevent committing `key.properties`, `*.jks`, `*.keystore`, `*.apk`, `*.exe`, `build/`, and `dist/`.
+* **Repository Hygiene & Config Migration:**
+  * Untracked large prebuilt binary artifacts (`dist/DesktopPet.exe`, `dist/config.json`, `dist/mochi_settings_redesign_preview.png`) from the git index to avoid repository bloat.
+  * Updated `core/config.py` with `get_default_user_config_path()` and `resolve_config_path()` to use `%APPDATA%/Mochi/config.json` on Windows (and `~/.config/mochi/config.json` on POSIX) as canonical storage, seeding automatically from bundled templates if present.
+  * Removed the hardcoded, error-swallowing `dist/config.json` sync in `core/engine.py`'s `apply_preferences()`.
+  * Replaced bare `except: pass` blocks across `core/engine.py` with logged debug statements.
+* **Focus & Break Timer Correctness:**
+  * Fixed `core/stats.py`: `tick_second()` now interpolates the user's configured break duration (`f"Time for a {break_mins}-minute break! ☕"`) instead of hardcoding "5-minute break".
+  * Fixed `core/engine.py`: updated speech bubble in `toggle_focus_mode()` to say `"Focus session stopped! 😊"` instead of `"Focus session paused! 😊"`, matching `stop_focus()`'s true reset behavior.
+* **System-Wide Input Idle Detection:**
+  * Added `DisplayMetrics.get_system_idle_seconds()` in `core/pal/display.py` leveraging Windows Win32 `ctypes.windll.user32.GetLastInputInfo` and `kernel32.GetTickCount`. This detects keyboard typing and mouse movement globally across the OS without requiring elevated privileges or intrusive keylogging hooks.
+  * Integrated system idle tracking into `core/engine.py`'s `update_loop()`, preventing Mochi from falling asleep while the user is actively typing in other applications.
+  * Updated `apply_preferences()` in `core/engine.py` to synchronize `circadian.idle_sleep_seconds` dynamically into `self.stats.idle_sleep_seconds`.
+* **Testing & Verification:**
+  * Created `tests/test_stats.py` testing dynamic break messaging, focus timer resets, and stat decay.
+  * Updated `tests/test_engine.py` testing `apply_preferences` circadian propagation and focus stop speech bubbles.
+  * Updated `tests/test_pal.py` testing `DisplayMetrics.get_system_idle_seconds()`.
+  * Updated `tests/test_config.py` testing canonical user config path resolution.
+  * All 37 unit tests passed cleanly (`37/37 passed`).
+* **Files edited:**
+  * `mobile/flutter_companion/android/app/build.gradle.kts`
+  * `mobile/flutter_companion/android/key.properties.example`
+  * `.gitignore`
+  * `core/config.py`
+  * `core/engine.py`
+  * `core/pal/display.py`
+  * `core/stats.py`
+  * `tests/test_config.py`
+  * `tests/test_engine.py`
+  * `tests/test_pal.py`
+  * `tests/test_stats.py`
+  * `diary.md`
+

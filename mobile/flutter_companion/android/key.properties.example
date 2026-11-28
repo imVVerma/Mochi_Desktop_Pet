@@ -1,0 +1,7 @@
+# Release Keystore Configuration for Mochi Companion
+# Copy this file to key.properties and configure your private keystore credentials.
+# DO NOT commit key.properties to git!
+storePassword=YOUR_KEYSTORE_PASSWORD
+keyPassword=YOUR_KEY_PASSWORD
+keyAlias=mochi
+storeFile=app/mochi-release.jks

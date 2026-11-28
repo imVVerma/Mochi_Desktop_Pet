@@ -20,8 +20,19 @@ DesktopPet.spec
 *.tmp
 .pet_write_test
 scratch/
-dist/mobile/
+
+# Build outputs & distribution binaries (hosted in GitHub Releases)
+dist/
+build/
 *.apk
+*.exe
+preview_screenshot.png
+
+# Android & signing secrets
+*.jks
+*.keystore
+key.properties
+key.properties.example.bak
 
 # Crash & debug logs
 *.log

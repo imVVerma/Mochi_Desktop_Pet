@@ -125,3 +125,75 @@ class DisplayMetrics:
             return 40
 
         return 45
+
+    @staticmethod
+    def get_system_idle_seconds() -> Optional[float]:
+        """
+        Returns the duration in seconds since the last system-wide user input (mouse or keyboard).
+        Uses Win32 GetLastInputInfo on Windows without keylogging or elevated permissions.
+        Returns None on non-Windows platforms or if the query fails.
+        """
+        if sys.platform == "win32":
+            try:
+                class LASTINPUTINFO(ctypes.Structure):
+                    _fields_ = [
+                        ("cbSize", ctypes.c_uint),
+                        ("dwTime", ctypes.c_uint),
+                    ]
+
+                lii = LASTINPUTINFO()
+                lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+                if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+                    millis = ctypes.windll.kernel32.GetTickCount() - lii.dwTime
+                    return max(0.0, float(millis) / 1000.0)
+            except Exception as e:
+                logger.debug("Failed querying Win32 GetLastInputInfo: %s", e)
+        return None
+
+    @staticmethod
+    def get_system_idle_seconds() -> Optional[float]:
+        """
+        Returns the duration in seconds since the last system-wide user input (mouse or keyboard).
+        Uses Win32 GetLastInputInfo on Windows without keylogging or elevated permissions.
+        Returns None on non-Windows platforms or if the query fails.
+        """
+        if sys.platform == "win32":
+            try:
+                class LASTINPUTINFO(ctypes.Structure):
+                    _fields_ = [
+                        ("cbSize", ctypes.c_uint),
+                        ("dwTime", ctypes.c_uint),
+                    ]
+
+                lii = LASTINPUTINFO()
+                lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+                if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+                    millis = ctypes.windll.kernel32.GetTickCount() - lii.dwTime
+                    return max(0.0, float(millis) / 1000.0)
+            except Exception as e:
+                logger.debug("Failed querying Win32 GetLastInputInfo: %s", e)
+        return None
+
+    @staticmethod
+    def get_system_idle_seconds() -> Optional[float]:
+        """
+        Returns the duration in seconds since the last system-wide user input (mouse or keyboard).
+        Uses Win32 GetLastInputInfo on Windows without keylogging or elevated permissions.
+        Returns None on non-Windows platforms or if the query fails.
+        """
+        if sys.platform == "win32":
+            try:
+                class LASTINPUTINFO(ctypes.Structure):
+                    _fields_ = [
+                        ("cbSize", ctypes.c_uint),
+                        ("dwTime", ctypes.c_uint),
+                    ]
+
+                lii = LASTINPUTINFO()
+                lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+                if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+                    millis = ctypes.windll.kernel32.GetTickCount() - lii.dwTime
+                    return max(0.0, float(millis) / 1000.0)
+            except Exception as e:
+                logger.debug("Failed querying Win32 GetLastInputInfo: %s", e)
+        return None

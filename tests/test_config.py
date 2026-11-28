@@ -53,3 +53,14 @@ def test_hot_reloading(tmp_path):
     reloaded = manager.check_hot_reload()
     assert reloaded is True
     assert manager.get("pet_name") == "Bubbles"
+
+
+def test_canonical_user_config_path():
+    """Verify canonical resolution points to user profile path."""
+    import sys
+    from core.config import get_default_user_config_path
+
+    canonical = get_default_user_config_path()
+    assert canonical.endswith("config.json")
+    if sys.platform == "win32":
+        assert "Mochi" in canonical

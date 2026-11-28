@@ -111,7 +111,8 @@ class PetStats:
                 if self.focus_phase == "WORK":
                     self.focus_phase = "BREAK"
                     self.focus_seconds_remaining = self.break_duration_seconds
-                    msg = "Focus block complete! Great job! Time for a 5-minute break! ☕"
+                    break_mins = max(1, self.break_duration_seconds // 60)
+                    msg = f"Focus block complete! Great job! Time for a {break_mins}-minute break! ☕"
                 else:
                     self.focus_phase = "WORK"
                     self.focus_seconds_remaining = self.work_duration_seconds
