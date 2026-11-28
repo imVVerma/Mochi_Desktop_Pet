@@ -69,6 +69,11 @@ jobs:
       - name: Build Android APK
         working-directory: mobile/flutter_companion
         run: |
+          $debugKeystore = "$env:USERPROFILE\.android\debug.keystore"
+          if (-not (Test-Path $debugKeystore)) {
+            New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.android" | Out-Null
+            keytool -genkey -v -keystore $debugKeystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          }
           flutter pub get
           flutter build apk --release --split-per-abi
 
