@@ -9,14 +9,18 @@ particles, speech bubbles, and context menu) can be tested in Qt before replacin
 Run standalone:
     python -m ui.qt_renderer
 """
+import ctypes
+import logging
 import math
 import random
 import signal
 import sys
+import threading
 from typing import Dict, List, Optional
 
 from core.config import ConfigManager
 from core.fsm import PetFSM, State
+from core.hotkeys import GlobalHotkeyManager
 from core.pal.display import DisplayMetrics
 from core.physics import (
     Bounds,
@@ -36,9 +40,12 @@ from ui.canvas_renderer import (
     PUPIL_COLOR,
     blend_hex_color,
 )
+from ui.tray import TrayManager
+
+logger = logging.getLogger("DesktopPet.Qt")
 
 try:
-    from PySide6.QtCore import QPointF, QRectF, QTimer, Qt
+    from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, Qt, Signal
     from PySide6.QtGui import (
         QAction,
         QBrush,
@@ -101,12 +108,25 @@ if PYSIDE6_AVAILABLE:
         taskbar_h = max(0, p_bottom - (p_avail.bottom() + 1)) or 45
         return Bounds(min_x, min_y, max_x, max_y, p_right, p_bottom), taskbar_h
 
-    class QtMochiWindow(QWidget):
-        """Full-featured PySide6 prototype window for testing Mochi with per-pixel alpha."""
+    class _QtBridge(QObject):
+        """Thread-safe signal bridge for dispatching tray/hotkey/IPC callbacks onto Qt's main thread."""
 
-        def __init__(self, config_path: str = "config.json"):
+        dispatch = Signal(object)
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.dispatch.connect(lambda fn: fn())
+
+    class QtMochiWindow(QWidget):
+        """Full-featured PySide6 window for Mochi with per-pixel alpha, hotkeys, tray, and preferences."""
+
+        def __init__(self, config_path: str = "config.json", toggle_event=None):
             super().__init__()
             self.config_manager = ConfigManager(config_path)
+            self.toggle_event = toggle_event
+            self.is_running = True
+            self.is_visible = True
+            self._bridge = _QtBridge(self)
 
             scale = float(self.config_manager.get("scale", 1.0))
             self.pet_width = max(70, int(140 * scale))
@@ -172,7 +192,151 @@ if PYSIDE6_AVAILABLE:
             self._wall_timer.timeout.connect(self._on_wall_clock)
             self._wall_timer.start(1000)
 
-            self.speech_bubble.show("Qt Preview Ready! ✨", duration_seconds=3.0)
+            # Global non-admin hotkeys
+            self.hotkey_manager = GlobalHotkeyManager(
+                hotkeys_config=self.config_manager.get("hotkeys", {}),
+                on_toggle_visibility=lambda: self._dispatch_main(self.toggle_visibility),
+                on_toggle_focus=lambda: self._dispatch_main(self.toggle_focus_mode),
+                on_pet=lambda: self._dispatch_main(self.handle_pet),
+            )
+            self.hotkey_manager.start()
+
+            # System Tray Manager
+            self.tray = TrayManager(
+                on_toggle_visibility=lambda: self._dispatch_main(self.toggle_visibility),
+                on_toggle_focus=lambda: self._dispatch_main(self.toggle_focus_mode),
+                on_toggle_sleep=lambda: self._dispatch_main(self.toggle_sleep),
+                on_pet=lambda: self._dispatch_main(self.handle_pet),
+                on_change_color=lambda c: self._dispatch_main(lambda col=c: self._set_base_color(col)),
+                on_open_preferences=lambda: self._dispatch_main(self.open_preferences_dialog),
+                on_exit=lambda: self._dispatch_main(self.exit_app),
+            )
+            self.tray.start()
+
+            # Single-instance IPC toggle listener
+            if self.toggle_event and sys.platform == "win32":
+                def _toggle_listener():
+                    kernel32 = ctypes.windll.kernel32
+                    while self.is_running and self.toggle_event:
+                        res = kernel32.WaitForSingleObject(self.toggle_event, 200)
+                        if res == 0:
+                            self._dispatch_main(self.toggle_visibility)
+
+                self._toggle_thread = threading.Thread(target=_toggle_listener, daemon=True)
+                self._toggle_thread.start()
+
+            self.speech_bubble.show("Mochi is ready! ✨", duration_seconds=3.0)
+
+        def _dispatch_main(self, fn) -> None:
+            if self.is_running:
+                self._bridge.dispatch.emit(fn)
+
+        def toggle_visibility(self) -> None:
+            if self.is_visible:
+                self.hide()
+                self.is_visible = False
+                logger.info("Pet dismissed to tray / background.")
+            else:
+                self.show()
+                self.raise_()
+                self.is_visible = True
+                logger.info("Pet summoned back to desktop.")
+
+        def open_preferences_dialog(self) -> None:
+            """Opens the Preferences & Wardrobe dialog using a lightweight modal Tk root."""
+            try:
+                import tkinter as tk
+                from ui.settings_dialog import SettingsDialog
+
+                tk_root = tk.Tk()
+                tk_root.withdraw()
+
+                def _on_save(new_cfg: dict) -> None:
+                    self.apply_preferences(new_cfg)
+                    try:
+                        tk_root.quit()
+                    except Exception:
+                        pass
+
+                dlg = SettingsDialog(
+                    parent=tk_root,
+                    config_data=self.config_manager.data,
+                    on_save=_on_save,
+                )
+
+                def _poll_close():
+                    try:
+                        if not dlg.window.winfo_exists():
+                            tk_root.quit()
+                            return
+                    except Exception:
+                        tk_root.quit()
+                        return
+                    tk_root.after(150, _poll_close)
+
+                tk_root.after(150, _poll_close)
+                tk_root.mainloop()
+                try:
+                    tk_root.destroy()
+                except Exception:
+                    pass
+            except Exception as e:
+                logger.error("Failed opening preferences dialog: %s", e)
+
+        def apply_preferences(self, new_config: dict) -> None:
+            """Applies newly saved preferences from SettingsDialog."""
+            self.config_manager.data = new_config
+            self.config_manager.save()
+
+            hotkeys = new_config.get("hotkeys", {})
+            if hasattr(self, "hotkey_manager") and self.hotkey_manager:
+                self.hotkey_manager.update_hotkeys(hotkeys)
+
+            new_scale = float(new_config.get("scale", 1.0))
+            new_w = max(70, int(140 * new_scale))
+            new_h = max(70, int(140 * new_scale))
+            if new_w != self.pet_width or new_h != self.pet_height:
+                self.pet_width = new_w
+                self.pet_height = new_h
+                self.physics.width = new_w
+                self.physics.height = new_h
+                self.resize(new_w, new_h)
+                self.physics.clamp_position()
+                self.move(int(self.physics.x), int(self.physics.y))
+
+            new_color = new_config.get("base_color", "#FFB6C1")
+            if hasattr(self, "tray") and self.tray:
+                self.tray.update_icon_color(new_color)
+
+            circ = new_config.get("circadian", {})
+            self.stats.bedtime_hour = circ.get("bedtime_hour", 23)
+            self.stats.wake_hour = circ.get("wake_hour", 7)
+            self.stats.idle_dock_seconds = circ.get("idle_dock_seconds", 15)
+            self.stats.idle_sleep_seconds = circ.get("idle_sleep_seconds", 180)
+
+            wellness = new_config.get("wellness_reminders", {})
+            self.stats.reminders_enabled = wellness.get("enabled", True)
+            self.stats.reminder_interval_seconds = wellness.get("interval_minutes", 20) * 60
+
+            self.speech_bubble.show("Preferences updated! ✨", duration_seconds=3.0)
+            self.spawn_particle("✨", new_color, size=14)
+
+        def exit_app(self) -> None:
+            if not self.is_running:
+                return
+            self.is_running = False
+            try:
+                self._anim_timer.stop()
+                self._wall_timer.stop()
+            except Exception:
+                pass
+            if hasattr(self, "hotkey_manager") and self.hotkey_manager:
+                self.hotkey_manager.stop()
+            if hasattr(self, "tray") and self.tray:
+                self.tray.stop()
+            app = QApplication.instance()
+            if app:
+                app.quit()
 
         def spawn_particle(self, text: str, color: str, size: int = 12, lifetime: int = 24) -> None:
             s = min(self.pet_width / 140.0, self.pet_height / 140.0)
@@ -188,6 +352,11 @@ if PYSIDE6_AVAILABLE:
             })
 
         def _on_tick(self) -> None:
+            if not self.is_visible:
+                if self._anim_timer.interval() != 200:
+                    self._anim_timer.setInterval(200)
+                return
+
             is_sleeping = (self.fsm.state == State.SLEEPING)
             target_interval = 250 if is_sleeping else 50
             if self._anim_timer.interval() != target_interval:
@@ -375,8 +544,12 @@ if PYSIDE6_AVAILABLE:
                 t_act.triggered.connect(lambda _=False, s=st: self.fsm.transition_to(s))
 
             menu.addSeparator()
-            act_exit = menu.addAction("✖ Exit Qt Preview")
-            act_exit.triggered.connect(QApplication.instance().quit)
+            act_prefs = menu.addAction("⚙️ Preferences & Wardrobe...")
+            act_prefs.triggered.connect(self.open_preferences_dialog)
+            act_hide = menu.addAction("👁️ Dismiss to Tray (Alt+Q)")
+            act_hide.triggered.connect(self.toggle_visibility)
+            act_exit = menu.addAction("🚪 Quit Mochi")
+            act_exit.triggered.connect(self.exit_app)
             menu.exec(event.globalPos())
 
         def _set_accessory(self, name: str) -> None:
@@ -389,6 +562,8 @@ if PYSIDE6_AVAILABLE:
         def _set_base_color(self, hex_val: str) -> None:
             self.config_manager.set("base_color", hex_val, auto_save=True)
             self.config_manager.set("auto_color", False, auto_save=True)
+            if hasattr(self, "tray") and self.tray:
+                self.tray.update_icon_color(hex_val)
             self.spawn_particle("✦", hex_val, size=14)
 
         def paintEvent(self, event) -> None:

@@ -81,18 +81,34 @@ def main():
     from core.physics import enable_high_dpi_awareness
     enable_high_dpi_awareness()
 
-    from core.engine import PetEngine
-
     parser = argparse.ArgumentParser(description="Desktop Pet - Virtual Desk Companion")
     parser.add_argument("--config", default="config.json", help="Path to config.json")
+    parser.add_argument("--tk", action="store_true", help="Force legacy Tkinter renderer")
     args = parser.parse_args()
 
     logger.info("Initializing Desktop Pet...")
 
     try:
-        engine = PetEngine(config_path=args.config, toggle_event=lock.toggle_event)
-        logger.info("Desktop Pet running. Press Ctrl+C, Ctrl+Shift+B, or right-click to exit.")
-        engine.start()
+        from ui.qt_renderer import PYSIDE6_AVAILABLE
+
+        if PYSIDE6_AVAILABLE and not args.tk:
+            import signal
+            from PySide6.QtWidgets import QApplication
+            from ui.qt_renderer import QtMochiWindow
+
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            app = QApplication(sys.argv)
+            window = QtMochiWindow(config_path=args.config, toggle_event=lock.toggle_event)
+            window.show()
+            logger.info("Desktop Pet (PySide6) running. Press Alt+Q to toggle or right-click to exit.")
+            app.exec()
+            window.exit_app()
+        else:
+            from core.engine import PetEngine
+
+            engine = PetEngine(config_path=args.config, toggle_event=lock.toggle_event)
+            logger.info("Desktop Pet (Tkinter) running. Press Ctrl+C, Alt+Q, or right-click to exit.")
+            engine.start()
     except KeyboardInterrupt:
         logger.info("Shutdown requested via KeyboardInterrupt.")
     except Exception as e:
