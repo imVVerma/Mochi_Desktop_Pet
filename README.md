@@ -74,7 +74,7 @@ Current release: **v1.0.2**. The Android APK uses version code **2003**, so it u
   | Shortcut | Action | Description |
   | :--- | :--- | :--- |
   | **`Alt + Q`** | **Summon / Dismiss** | Toggles Mochi on/off screen from any application. *(Fully customizable)* |
-  | **`Ctrl + Shift + F`** | **Focus Mode** | Starts or pauses a 25-minute Pomodoro study sprint. |
+  | **`Ctrl + Shift + F`** | **Focus Mode** | Starts or stops a 25-minute Pomodoro study sprint. |
   | **`Ctrl + Shift + P`** | **Pet Cheer-Up** | Instant happiness boost from anywhere on your PC. |
   | **`Ctrl + Shift + B`** | **Fallback Summon** | Permanent hardware-level backup toggle. |
 
@@ -167,23 +167,22 @@ Mochi_Desktop_Pet/
 │   ├── engine.py            # Main application coordinator & game loop
 │   ├── fsm.py               # Finite State Machine (Idle, Wandering, Corner, Focus)
 │   ├── hotkeys.py           # Win32 RegisterHotKey global shortcut manager
-│   ├── physics.py           # Kinematics engine (gravity, drag, fling, snug docking)
+│   ├── physics.py           # Kinematics engine (gravity, drag, fling, hop-walk, docking)
 │   └── stats.py             # Circadian cycle, happiness, and energy tracker
-├── dist/                    # Standalone production binaries
-│   ├── DesktopPet.exe       # Zero-install Windows binary
-│   └── config.json          # Default configuration
 ├── mobile/                  # Mobile Companion (Wispr Flow Architecture)
 │   └── flutter_companion/   # Flutter cross-platform companion
 │       ├── android/         # Android runner with native FloatingPetService.kt
 │       ├── lib/             # Flutter UI, bunny painter, and pet state
 │       └── pubspec.yaml     # Dependencies
-├── tests/                   # 26 automated unit tests (100% green test suite)
+├── tests/                   # 43 automated unit & stress tests
 ├── ui/                      # Presentation layer
-│   ├── canvas_renderer.py   # Procedural vector drawing & wearable accessories
+│   ├── bubble.py            # Procedural speech bubble manager
+│   ├── canvas_renderer.py   # Legacy Tkinter vector renderer & mood tinting
+│   ├── qt_renderer.py       # PySide6 anti-aliased per-pixel alpha renderer (default)
 │   ├── settings_dialog.py   # Modern Preferences & Wardrobe visual suite
 │   ├── tray.py              # System tray integration & menu
-│   └── window.py            # Frameless shaped transparent canvas window
-├── config.json              # Active configuration file
+│   └── window.py            # Legacy Tkinter frameless transparent window
+├── config.json              # Default configuration template (user config in %APPDATA%/Mochi/)
 ├── main.py                  # Desktop application entry point
 ├── requirements.txt         # Python dependencies
 ├── ROADMAP.md               # Architectural roadmap for macOS, Linux, and iOS
@@ -194,7 +193,7 @@ Mochi_Desktop_Pet/
 
 ## 🗺️ What's Next?
 
-* **macOS & Linux PAL**: Native frameless window transparency using PySide6/Qt.
+* **macOS & Linux PAL**: Extend the PySide6/Qt renderer (`ui/qt_renderer.py`) to macOS and Linux.
 * **Desktop ↔ Mobile Sync**: Sync happiness streaks, focus time, and outfits across PC and phone.
 * **iOS Live Activities**: Dynamic Island companion on iPhone 14 Pro/15/16.
 
